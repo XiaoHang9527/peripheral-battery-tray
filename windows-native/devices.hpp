@@ -97,15 +97,16 @@ struct HidInterface {
     unsigned vid, pid, page, usage, input, output, feature;
 };
 
-struct BluetoothHeadset {
+struct BluetoothDevice {
     std::uint64_t address;
     std::wstring name;
     std::optional<int> level;
+    std::chrono::system_clock::time_point reportedAt{};
 };
 
 std::vector<HidInterface> enumerateHid();
 std::vector<std::wstring> takeHidDiagnostics();
-std::vector<BluetoothHeadset> connectedHeadsets(const std::atomic_bool& stop);
+std::vector<BluetoothDevice> connectedBluetoothDevices(const std::atomic_bool& stop);
 std::wstring fromUtf8(std::string_view input);
 std::string toUtf8(std::wstring_view input);
 
@@ -129,7 +130,7 @@ private:
     std::map<std::wstring, Entry> entries_;
     std::map<std::wstring, ReceiverActivity> receiverActivity_;
     std::vector<HidInterface> interfaces_;
-    std::vector<BluetoothHeadset> headsets_;
+    std::vector<BluetoothDevice> bluetoothDevices_;
     Clock::time_point inventoryDue_{}, bluetoothDue_{};
 };
 

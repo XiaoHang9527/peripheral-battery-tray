@@ -652,25 +652,28 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
     }
 
     if (refresh || rescan || Clock::now() >= bluetoothDue_) {
-        headsets_ = connectedHeadsets(stop);
+        bluetoothDevices_ = connectedBluetoothDevices(stop);
         bluetoothDue_ = Clock::now() + std::chrono::seconds(std::min(interval, 30));
     }
     if (stop) return {};
     const auto now = Clock::now();
-    for (const auto& headset : headsets_) {
-        const auto key = L"bluetooth:" + std::to_wstring(headset.address);
+    for (const auto& bluetooth : bluetoothDevices_) {
+        const auto key = L"bluetooth:" + std::to_wstring(bluetooth.address);
         if (!found.insert(key).second) continue;
         auto& state = entries_[key];
         auto& device = state.device;
         const bool reconnected = !device.present;
         device.key = key;
-        device.name = headset.name;
+        device.name = bluetooth.name;
         device.bluetooth = device.present = true;
         device.disconnected = {};
-        if (!reconnected && device.fresh == headset.level.has_value()
-            && (!headset.level || headset.level == device.reading.level)) continue;
-        if (headset.level) device.acceptReading(Reading{headset.level}, std::chrono::system_clock::now());
-        else device.fresh = false;
+        const bool hasReportTime = bluetooth.reportedAt != std::chrono::system_clock::time_point{};
+        if (!reconnected && device.fresh == bluetooth.level.has_value()
+            && (!bluetooth.level || (bluetooth.level == device.reading.level
+                && (!hasReportTime || bluetooth.reportedAt == device.updated)))) continue;
+        if (bluetooth.level) {
+            device.acceptReading(Reading{bluetooth.level}, hasReportTime ? bluetooth.reportedAt : std::chrono::system_clock::now());
+        } else device.fresh = false;
     }
 
     std::vector<Device> result;

@@ -1,6 +1,6 @@
 # Peripheral Battery Tray · 外设电量
 
-在 Windows 托盘和任务栏查看无线鼠标、键盘和部分蓝牙耳机的电量。外设有活动时才自动读取电量，悬停可查看上次读数。
+在 Windows 托盘和任务栏查看无线鼠标、键盘、遥控器和部分蓝牙耳机的电量。无线接收器设备有活动时才自动读取电量；蓝牙设备显示 Windows 已上报的电量。悬停可查看上次读数。
 
 ## 下载
 
@@ -34,6 +34,7 @@
 | Razer 雷蛇 | Viper Ultimate、Mamba Wireless、Basilisk Ultimate、Viper V2 Pro、DeathAdder V3 Pro | 使用对应型号的 2.4 GHz USB 接收器。 |
 | Glorious | Model O Wireless、Model D Wireless、Model O- Wireless、Model D- Wireless | 使用对应型号的 2.4 GHz USB 接收器。 |
 | WLMouse | YING Magnesium | 使用 `36A7:A874` 的 8K USB 接收器。 |
+| Google | Chromecast Voice Remote（Windows 显示为 Chromecast Remote） | 原生版 0.1.4 起，通过低功耗蓝牙读取 Windows 已上报的电量。 |
 | 小米 | Mi Air 2S 等兼容的经典蓝牙耳机 | 原生版显示 Windows 上报的耳机整体电量。 |
 
 部分狼蛛 F87 Pro 使用相同的 Compx 协议，兼容性取决于接收器 ID 和电量报文。验证雷柏 M350（`24AE:187B`）电池供电的电量无法读取。
