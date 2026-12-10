@@ -47,6 +47,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Protocol test build failed ($LASTEXITCODE)." }
         & $tests
         if ($LASTEXITCODE -ne 0) { throw "Protocol tests failed ($LASTEXITCODE)." }
+        $graphicsTests = Join-Path $build 'graphics-tests.exe'
+        & $compilerPath @flags (Join-Path $PSScriptRoot 'graphics-tests.cpp') (Join-Path $PSScriptRoot 'graphics.cpp') -static -o $graphicsTests '-lgdiplus' '-lgdi32'
+        if ($LASTEXITCODE -ne 0) { throw "Graphics test build failed ($LASTEXITCODE)." }
+        & $graphicsTests
+        if ($LASTEXITCODE -ne 0) { throw "Graphics tests failed ($LASTEXITCODE)." }
     }
     Move-Item -LiteralPath $candidate -Destination $name -Force
     $jsonSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'third_party\picojson.h') -Raw

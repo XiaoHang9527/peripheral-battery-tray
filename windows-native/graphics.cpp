@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pbt {
@@ -25,6 +26,89 @@ COLORREF ringColor(const Badge& badge) {
     if (badge.charging) return blue;
     if (badge.low) return red;
     return badge.level >= 60 ? green : amber;
+}
+
+// The notification area usually gives us only 16 logical pixels. A number
+// with large, pixel-aligned strokes is clearer than a tiny battery outline.
+COLORREF trayColor(const Badge& badge) {
+    if (badge.charging) return RGB(24, 101, 201);
+    if (badge.level < 0) return RGB(55, 91, 139);
+    if (badge.low || badge.level == 0) return RGB(193, 46, 62);
+    return badge.level >= 60 ? RGB(16, 130, 77) : RGB(181, 91, 9);
+}
+
+// Each digit occupies a 6 x 10 logical pixel cell. At 16 pixels the two
+// digits are nearly the width of the icon; integer scaling avoids blurry
+// font hinting and fractional-pixel edges at all the supported DPI sizes.
+constexpr std::string_view trayDigits[] = {
+    ".####." "######" "##..##" "##..##" "##..##" "##..##" "##..##" "##..##" "######" ".####.",
+    "..##.." ".###.." "####.." "..##.." "..##.." "..##.." "..##.." "..##.." "######" "######",
+    ".####." "######" "....##" "....##" "...##." "..##.." ".##..." "##...." "######" "######",
+    "#####." "######" "....##" "....##" ".####." ".####." "....##" "....##" "######" "#####.",
+    "##..##" "##..##" "##..##" "##..##" "######" "######" "....##" "....##" "....##" "....##",
+    "######" "######" "##...." "##...." "#####." "######" "....##" "....##" "######" ".####.",
+    ".####." "######" "##...." "##...." "#####." "######" "##..##" "##..##" "######" ".####.",
+    "######" "######" "....##" "...##." "...##." "..##.." "..##.." ".##..." ".##..." ".##...",
+    ".####." "######" "##..##" "##..##" ".####." ".####." "##..##" "##..##" "######" ".####.",
+    ".####." "######" "##..##" "##..##" "######" ".#####" "....##" "....##" "######" ".####."
+};
+constexpr std::string_view compactOne = ".##" "###" ".##" ".##" ".##" ".##" ".##" ".##" "###" "###";
+constexpr std::string_view compactZero = ".##." "####" "#..#" "#..#" "#..#" "#..#" "#..#" "#..#" "####" ".##.";
+
+void drawTrayPixels(Gdiplus::Graphics& paint, int size, std::string_view pixels, int width, int x, int y) {
+    using namespace Gdiplus;
+    SolidBrush ink(Color(255, 255, 255, 255));
+    const auto edge = [size](int logical) { return static_cast<INT>(std::lround(logical * size / 16.f)); };
+    for (int row = 0; row < static_cast<int>(pixels.size()) / width; ++row) {
+        for (int col = 0; col < width; ++col) {
+            if (pixels[static_cast<std::size_t>(row * width + col)] != '#') continue;
+            paint.FillRectangle(&ink, edge(x + col), edge(y + row),
+                                edge(x + col + 1) - edge(x + col), edge(y + row + 1) - edge(y + row));
+        }
+    }
+}
+
+void drawTrayGlyph(Gdiplus::Graphics& paint, int size, const Badge& badge) {
+    using namespace Gdiplus;
+    paint.Clear(Color(0, 0, 0, 0));
+    paint.SetSmoothingMode(SmoothingModeAntiAlias);
+    const REAL scale = size / 16.f;
+    paint.ScaleTransform(scale, scale);
+    const RectF tile(0.f, 0.f, 16.f, 16.f);
+    const REAL diameter = 5.f;
+    GraphicsPath background;
+    background.AddArc(tile.X, tile.Y, diameter, diameter, 180.f, 90.f);
+    background.AddArc(tile.GetRight() - diameter, tile.Y, diameter, diameter, 270.f, 90.f);
+    background.AddArc(tile.GetRight() - diameter, tile.GetBottom() - diameter, diameter, diameter, 0.f, 90.f);
+    background.AddArc(tile.X, tile.GetBottom() - diameter, diameter, diameter, 90.f, 90.f);
+    background.CloseFigure();
+    SolidBrush tileBrush(color(trayColor(badge)));
+    paint.FillPath(&tileBrush, &background);
+
+    paint.ResetTransform();
+    paint.SetSmoothingMode(SmoothingModeNone);
+    paint.SetPixelOffsetMode(PixelOffsetModeNone);
+
+    const int level = std::clamp(badge.level, -1, 100);
+    if (level < 0) {
+        if (badge.charging) {
+            drawTrayPixels(paint, size, "...###.." "..###..." "..###..." ".###...."
+                "#######." "....###." "...###.." "...###.." "..###..." "..##....", 8, 4, 3);
+        } else {
+            drawTrayPixels(paint, size, "####.####" "####.####", 9, 3, 7);
+        }
+    } else if (level == 100) {
+        drawTrayPixels(paint, size, compactOne, 3, 1, 3);
+        drawTrayPixels(paint, size, compactZero, 4, 5, 3);
+        drawTrayPixels(paint, size, compactZero, 4, 10, 3);
+    } else if (level >= 10) {
+        drawTrayPixels(paint, size, trayDigits[level / 10], 6, 1, 3);
+        drawTrayPixels(paint, size, trayDigits[level % 10], 6, 8, 3);
+    } else {
+        drawTrayPixels(paint, size, trayDigits[level], 6, 5, 3);
+    }
+    // Cached readings keep the same visible number. The tooltip reports
+    // their age/state; a tiny dot would compete with these digits.
 }
 
 void drawRingLabel(Gdiplus::Graphics& paint, int size, float scale, const Badge& badge) {
@@ -167,7 +251,11 @@ COLORREF batteryColor(const Badge& badge) {
 HICON batteryIcon(Badge badge, int size) {
     Surface drawing(size);
     if (!drawing.bitmap) return nullptr;
-    drawing.draw(badge, false);
+    {
+        Gdiplus::Bitmap image(size, size, size * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(drawing.pixels));
+        Gdiplus::Graphics paint(&image);
+        drawTrayGlyph(paint, size, badge);
+    }
     const std::vector<BYTE> maskBits(static_cast<std::size_t>(((size + 15) / 16) * 2 * size));
     HBITMAP mask = CreateBitmap(size, size, 1, 1, maskBits.data());
     if (!mask) return nullptr;

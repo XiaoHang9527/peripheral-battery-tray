@@ -70,7 +70,7 @@ enum Control : int {
     overviewTab = 100, settingsTab, list, renameEdit, rename, toggleRing, refresh, more, startup,
     update, logs, quit, systemTheme, lightTheme, darkTheme, interval, threshold, retention,
     globalRing, save, cancel, installUpdate, quickRing, resetDefaults, advancedLogs,
-    logSize, logCopies, logDays, settingsScroll, openRepository
+    logSize, logCopies, logDays, settingsScroll, openRepository, versionLabel
 };
 
 struct NumberField { int id, low, high, y; const wchar_t* label; const wchar_t* unit; int Options::*value; };
@@ -507,6 +507,15 @@ LRESULT CALLBACK App::panelProc(HWND window, UINT message, WPARAM wparam, LPARAM
     case WM_DRAWITEM:
         app->drawItem(*reinterpret_cast<DRAWITEMSTRUCT*>(lparam));
         return TRUE;
+    case WM_CTLCOLORSTATIC: {
+        if (GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) != versionLabel) break;
+        const auto dc = reinterpret_cast<HDC>(wparam);
+        const auto colors = palette(app->dark());
+        SetTextColor(dc, colors.secondary);
+        SetBkMode(dc, TRANSPARENT);
+        SetDCBrushColor(dc, colors.surface);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+    }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX: {
         const auto dc = reinterpret_cast<HDC>(wparam);
@@ -849,14 +858,18 @@ bool App::positionTrayTip() {
 void App::publishTray() {
     const bool darkTheme = systemDark(true);
     const Device* indicated = nullptr;
+    const Device* charging = nullptr;
     for (const auto& device : devices_) {
-        if (!device.present || device.reading.wired || !device.reading.level) continue;
+        if (!device.present || device.reading.wired) continue;
+        if (device.reading.charging && device.fresh && !charging) charging = &device;
+        if (!device.displayLevel()) continue;
         if (!indicated || std::tuple(!device.fresh, device.reading.charging, device.reading.fault, *device.reading.level)
                           < std::tuple(!indicated->fresh, indicated->reading.charging, indicated->reading.fault,
                                        *indicated->reading.level)) indicated = &device;
     }
     Badge image;
     image.dark = darkTheme;
+    if (!indicated) indicated = charging;
     if (indicated) image = badge(*indicated, darkTheme);
     const auto taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
     const auto trayDpi = GetDpiForWindow(taskbar ? taskbar : host_);
@@ -879,7 +892,9 @@ void App::publishTray() {
     item.hIcon = trayIcon_ ? trayIcon_ : LoadIconW(nullptr, IDI_APPLICATION);
     std::wstring label = L"外设电量";
     const auto appendDevice = [&](const Device& device) {
-        const auto status = L"  " + displayLevel(device);
+        auto status = L"  " + displayLevel(device);
+        if (!device.fresh && device.displayLevel()) status += L"（上次读数）";
+        else if (device.reading.charging) status += L"（充电中）";
         auto deviceName = name(device);
         // Leave room for other devices and keep the percentage intact even with a long alias.
         if (deviceName.size() > 32) {
@@ -1297,6 +1312,8 @@ void App::createControls() {
     const auto button = [&](int id, const wchar_t* caption) {
         control(id, L"BUTTON", caption, BS_OWNERDRAW | WS_TABSTOP);
     };
+    const auto versionText = L"版本 " + std::wstring(version);
+    control(versionLabel, L"STATIC", versionText.c_str(), SS_RIGHT | SS_CENTERIMAGE);
     button(refresh, L"立即刷新");
     button(systemTheme, L"跟随 Windows");
     button(lightTheme, L"浅色");
@@ -1412,6 +1429,7 @@ void App::placeControls(bool batchPositions) {
     placeWindow(listViewport_, px(16), clipTop, px(336), clipBottom - clipTop, clipBottom > clipTop);
     form(renameEdit, 16, renameTop(), 254, renameHeight, renaming);
     form(rename, 278, renameTop(), 74, renameHeight, renaming);
+    place(versionLabel, settings_ ? 234 : 120, 12, 118, 33, true);
     place(refresh, 254, 12, 98, 33, !settings_);
     place(more, 16, footer + overviewActionInset, 92, 33, !settings_);
     place(settingsTab, 200, footer + overviewActionInset, 64, 33, !settings_);
