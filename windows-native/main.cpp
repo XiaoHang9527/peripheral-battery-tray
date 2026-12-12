@@ -875,7 +875,7 @@ void App::publishTray() {
     const auto trayDpi = GetDpiForWindow(taskbar ? taskbar : host_);
     const int iconSize = std::max(16, GetSystemMetricsForDpi(SM_CXSMICON, trayDpi ? trayDpi : 96));
     if (!trayIcon_ || image != trayBadge_ || trayIconSize_ != iconSize) {
-        if (const auto icon = batteryIcon(image, iconSize)) {
+        if (const auto icon = trayNumberIcon(image, iconSize)) {
             if (trayIcon_) DestroyIcon(trayIcon_);
             trayIcon_ = icon;
             trayBadge_ = image;
@@ -1965,16 +1965,10 @@ void App::drawItem(const DRAWITEMSTRUCT& item) {
         if (settings_) {
             const int size = px(29);
             const int x = box.left + px(6), y = (box.top + box.bottom - size) / 2;
-            if (const auto icon = batteryIcon(v, size)) {
+            if (const auto icon = settingsRingIcon(v, size)) {
                 DrawIconEx(dc, x, y, icon, size, size, 0, nullptr, DI_NORMAL);
                 DestroyIcon(icon);
             }
-            const auto number = v.level >= 0 ? std::to_wstring(v.level) : L"--";
-            const auto small = uiFont(px(10), FW_SEMIBOLD);
-            const auto old = SelectObject(dc, small);
-            text(dc, {x, y, x + size, y + size}, number, accent, DT_CENTER);
-            SelectObject(dc, old);
-            DeleteObject(small);
             const int menuLeft = box.right - px(deviceMenuWidth);
             const int switchLeft = menuLeft - px(deviceSwitchWidth);
             text(dc, {x + size + px(7), box.top, switchLeft - px(4), box.bottom},

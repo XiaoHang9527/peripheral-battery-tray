@@ -111,24 +111,39 @@ void drawTrayGlyph(Gdiplus::Graphics& paint, int size, const Badge& badge) {
     // their age/state; a tiny dot would compete with these digits.
 }
 
-void drawRingLabel(Gdiplus::Graphics& paint, int size, float scale, const Badge& badge) {
+enum class RingStyle { floating, settingsPreview };
+
+void drawRingLabel(Gdiplus::Graphics& paint, int size, float scale, const Badge& badge, RingStyle style) {
     using namespace Gdiplus;
+    const bool preview = style == RingStyle::settingsPreview;
     const std::wstring label = badge.level < 0 ? L"--" : std::to_wstring(badge.level);
     const FontFamily semibold(L"Segoe UI Semibold");
     const FontFamily fallback(L"Segoe UI");
     const auto* font = semibold.IsAvailable() ? &semibold : &fallback;
     GraphicsPath text;
     text.AddString(label.c_str(), static_cast<INT>(label.size()), font, FontStyleRegular,
-                   13.f * scale, PointF{}, StringFormat::GenericTypographic());
+                   preview ? 10.f * size / 29.f : 13.f * scale,
+                   PointF{}, StringFormat::GenericTypographic());
     RectF inkBounds{};
     if (text.GetBounds(&inkBounds) != Ok || inkBounds.IsEmptyArea()) return;
+    // Keep all three digits of 100 inside the smaller settings ring.
+    if (preview && inkBounds.Width > size * .52f) {
+        const REAL fit = size * .52f / inkBounds.Width;
+        Matrix shrink;
+        shrink.Scale(fit, fit);
+        text.Transform(&shrink);
+        if (text.GetBounds(&inkBounds) != Ok || inkBounds.IsEmptyArea()) return;
+    }
     Matrix placement;
     placement.Translate((size - inkBounds.Width) / 2 - inkBounds.X, (size - inkBounds.Height) / 2 - inkBounds.Y);
     text.Transform(&placement);
-    const auto ink = badge.level >= 0 && badge.charging ? blue : badge.level < 0
-        ? (badge.dark ? RGB(168, 168, 168) : RGB(95, 95, 95))
+    const auto neutral = badge.dark ? RGB(168, 168, 168) : RGB(95, 95, 95);
+    const auto ink = preview
+        ? (badge.faded || badge.disconnected ? neutral : batteryColor(badge))
+        : badge.level >= 0 && badge.charging ? blue : badge.level < 0
+        ? neutral
         : (badge.dark ? RGB(255, 255, 255) : RGB(26, 26, 26));
-    SolidBrush brush(color(ink, badge.faded || badge.disconnected ? 150 : 255));
+    SolidBrush brush(color(ink, !preview && (badge.faded || badge.disconnected) ? 150 : 255));
     const auto pixelOffset = paint.GetPixelOffsetMode();
     paint.SetPixelOffsetMode(PixelOffsetModeHalf);
     paint.FillPath(&brush, &text);
@@ -173,17 +188,18 @@ public:
         if (bitmap) DeleteObject(bitmap);
         if (dc) DeleteDC(dc);
     }
-    void draw(const Badge& badge, bool label, BYTE alpha = 255) const {
+    void draw(const Badge& badge, RingStyle style, BYTE alpha = 255) const {
         using namespace Gdiplus;
         if (!bitmap) return;
+        const bool floating = style == RingStyle::floating;
         Bitmap image(size, size, size * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(pixels));
         Graphics paint(&image);
         paint.SetSmoothingMode(SmoothingModeAntiAlias);
         // Keep the ring's clear center clickable without obscuring the taskbar.
-        paint.Clear(label ? Color(1, 0, 0, 0) : Color(0, 0, 0, 0));
+        paint.Clear(floating ? Color(1, 0, 0, 0) : Color(0, 0, 0, 0));
         const REAL scale = static_cast<REAL>(size) / ringWindowPixels;
-        const REAL stroke = label ? 4.f * scale : static_cast<REAL>(size) / 8;
-        const REAL inset = label ? 7.f * scale : stroke + size / 64.f;
+        const REAL stroke = floating ? 4.f * scale : static_cast<REAL>(size) / 8;
+        const REAL inset = floating ? 7.f * scale : stroke + size / 64.f;
         const REAL extent = static_cast<REAL>(size) - inset * 2;
         const bool faded = badge.faded || badge.disconnected;
         const auto fade = static_cast<BYTE>(faded ? alpha * 150 / 255 : alpha);
@@ -207,12 +223,22 @@ public:
                 }
             }
         }
-        if (badge.charging && !faded) drawChargeBadge(paint, static_cast<REAL>(size), label ? 2 * scale : 0, scale, badge.dark);
+        if (badge.charging && !faded) drawChargeBadge(paint, static_cast<REAL>(size), floating ? 2 * scale : 0, scale, badge.dark);
         if (badge.disconnected) {
             Pen slash(color(grey, static_cast<BYTE>(200 * fade / 255)), std::max(1.f, stroke * .65f));
             paint.DrawLine(&slash, size * .1875f, size * .8125f, size * .8125f, size * .1875f);
         }
-        if (label) drawRingLabel(paint, size, scale, badge);
+        drawRingLabel(paint, size, scale, badge, style);
+    }
+    HICON toIcon() const {
+        if (!bitmap) return nullptr;
+        const std::vector<BYTE> maskBits(static_cast<std::size_t>(((size + 15) / 16) * 2 * size));
+        HBITMAP mask = CreateBitmap(size, size, 1, 1, maskBits.data());
+        if (!mask) return nullptr;
+        ICONINFO icon{TRUE, 0, 0, mask, bitmap};
+        HICON result = CreateIconIndirect(&icon);
+        DeleteObject(mask);
+        return result;
     }
     HDC dc{};
     HBITMAP bitmap{};
@@ -248,7 +274,7 @@ COLORREF batteryColor(const Badge& badge) {
     }
 }
 
-HICON batteryIcon(Badge badge, int size) {
+HICON trayNumberIcon(Badge badge, int size) {
     Surface drawing(size);
     if (!drawing.bitmap) return nullptr;
     {
@@ -256,19 +282,20 @@ HICON batteryIcon(Badge badge, int size) {
         Gdiplus::Graphics paint(&image);
         drawTrayGlyph(paint, size, badge);
     }
-    const std::vector<BYTE> maskBits(static_cast<std::size_t>(((size + 15) / 16) * 2 * size));
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, maskBits.data());
-    if (!mask) return nullptr;
-    ICONINFO icon{TRUE, 0, 0, mask, drawing.bitmap};
-    HICON result = CreateIconIndirect(&icon);
-    DeleteObject(mask);
-    return result;
+    return drawing.toIcon();
+}
+
+HICON settingsRingIcon(Badge badge, int size) {
+    Surface drawing(size);
+    if (!drawing.bitmap) return nullptr;
+    drawing.draw(badge, RingStyle::settingsPreview);
+    return drawing.toIcon();
 }
 
 bool drawRing(HWND window, POINT point, int size, Badge badge, BYTE alpha) {
     Surface drawing(size);
     if (!drawing.bitmap) return false;
-    drawing.draw(badge, true, alpha);
+    drawing.draw(badge, RingStyle::floating, alpha);
     SIZE dimensions{size, size};
     POINT source{};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};

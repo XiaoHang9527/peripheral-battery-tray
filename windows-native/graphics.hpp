@@ -19,7 +19,10 @@ struct Badge {
 };
 
 COLORREF batteryColor(const Badge& badge);
-HICON batteryIcon(Badge badge, int size);
+// The notification area and the taskbar-ring settings preview are different
+// visual controls. Both icons include their complete label.
+HICON trayNumberIcon(Badge badge, int size);
+HICON settingsRingIcon(Badge badge, int size);
 bool drawRing(HWND window, POINT point, int size, Badge badge, BYTE alpha = 255);
 
 struct Taskbar {
