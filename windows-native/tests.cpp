@@ -1,6 +1,6 @@
 #include "devices.hpp"
 #include "reading-text.hpp"
-#include "update.hpp"
+#include "update-transport.hpp"
 #include "device-management.hpp"
 
 #include <algorithm>
@@ -209,9 +209,106 @@ void testUpdates() {
     const auto unknown = release("native-v99.3.0", R"("draft":false)");
     const auto stable = release("native-v99.0.0", R"("draft":false,"prerelease":false)");
     const auto excluded = "[" + beta + "," + draft + "," + unknown;
-    assert(selectStableUpdate(excluded + "]").downloadPath.empty());
-    assert(selectStableUpdate(excluded + "," + stable + "]").downloadPath.find(L"native-v99.0.0/") != std::wstring::npos);
-    assert(selectStableUpdate("not json").downloadPath.empty());
+    const std::string giteeBase = "https://gitee.com/xiaohang_hw/peripheral-battery-tray/releases/download/native-v99.0.0/";
+    const std::string name = "peripheral-battery-tray-native.exe";
+    const std::string info = "peripheral-battery-tray-native.json";
+    const auto asset = [&](const std::string& file) {
+        return "{\"name\":\"" + file + "\",\"browser_download_url\":\"" + giteeBase + file + "\"}";
+    };
+    const auto catalog = R"([{"tag_name":"native-v99.0.0","prerelease":false,"assets":[)" + asset(name)
+        + "," + asset(info) + "]}]";
+    const std::string hash = "b65719fb998842297bed42d1fde32c86e9b633eb0e63232f25bf5fc220643a6d";
+    const auto manifest = R"({"tag":"native-v99.0.0","name":"peripheral-battery-tray-native.exe","size":512,"sha256":")"
+        + hash + "\"}";
+    const auto fallback = excluded + "," + stable + "]";
+    std::vector<std::wstring> hosts;
+    std::string mirror = catalog, metadata = manifest, githubList = fallback;
+    std::atomic_bool stop = false;
+    bool cancel = false;
+    const auto fetch = [&](std::wstring_view host, const std::wstring& path, std::size_t limit, bool json, auto*) {
+        assert(json && limit > 0);
+        hosts.emplace_back(host);
+        if (cancel) stop = true;
+        if (host == L"api.github.com") return githubList;
+        assert(host == L"gitee.com");
+        if (path.ends_with(L".json")) {
+            assert(path == L"/xiaohang_hw/peripheral-battery-tray/releases/download/native-v99.0.0/peripheral-battery-tray-native.json");
+            return metadata;
+        }
+        assert(path.starts_with(L"/api/v5/repos/xiaohang_hw/peripheral-battery-tray/releases?"));
+        return mirror;
+    };
+    const auto check = [&] { hosts.clear(); return update_transport::check(fetch, &stop); };
+    auto found = check();
+    assert(found.source == UpdateSource::gitee && found.tag == "native-v99.0.0" && found.digest == hash);
+    assert(hosts.size() == 2 && hosts.back() == L"gitee.com");
+    mirror = R"([{"tag_name":"native-v0.0.1","prerelease":false},{"tag_name":"native-v99.5.1","prerelease":true},
+        {"tag_name":"native-v99.4.0","draft":true,"prerelease":false},{"tag_name":"v99.0.0","prerelease":false}])";
+    auto current = check();
+    assert(current.tag.empty() && current.status.find(L"Gitee") != std::wstring::npos && hosts.size() == 1);
+    for (const auto& bad : {"", "not json", "[]", "[null]", R"([{"tag_name":"native-v99.0.0","prerelease":false}])"}) {
+        mirror = bad;
+        auto backup = check();
+        assert(backup.source == UpdateSource::github && backup.tag == "native-v99.0.0");
+        assert(hosts.size() == 2 && hosts.front() == L"gitee.com" && hosts.back() == L"api.github.com");
+    }
+    mirror = catalog;
+    mirror.replace(mirror.find("gitee.com"), 9, "other.com");
+    assert(check().source == UpdateSource::github && hosts.size() == 2);
+    mirror = catalog;
+    for (const auto& bad : {std::string{}, manifest + "bad", std::string(manifest).replace(manifest.find(hash), 1, "z"),
+             std::string(manifest).replace(manifest.find("99."), 2, "98"),
+             std::string(manifest).replace(manifest.find("512"), 3, "0")}) {
+        metadata = bad;
+        assert(check().source == UpdateSource::github && hosts.size() == 3);
+    }
+    githubList = excluded + "]";
+    assert(check().tag.empty());
+    githubList.clear();
+    auto failed = check();
+    assert(failed.tag.empty() && failed.status.find(L"均无法") != std::wstring::npos);
+    cancel = true;
+    assert(check().status.empty() && hosts.size() == 1);
+    assert(check().tag.empty() && hosts.empty());
+    stop = cancel = false;
+
+    // Minimal synthetic x64 GUI image for the existing header and SHA-256 checks.
+    std::string image(512, '\0');
+    image.replace(0, 2, "MZ");
+    image[60] = 64;
+    image.replace(64, 2, "PE");
+    image.replace(68, 2, "\x64\x86");
+    image.replace(88, 2, "\x0b\x02");
+    image[156] = 2;
+    std::wstring error;
+    std::string primary = image, secondary = image;
+    const auto download = [&] {
+        hosts.clear();
+        return update_transport::download(found, error, [&](std::wstring_view host, const std::wstring& path,
+                                                            std::size_t limit, bool json, auto*) {
+            assert(!json && limit == 512 && path.ends_with(L"/native-v99.0.0/peripheral-battery-tray-native.exe"));
+            hosts.emplace_back(host);
+            if (cancel) stop = true;
+            return host == L"gitee.com" ? primary : secondary;
+        }, &stop);
+    };
+    assert(download() == image && hosts.size() == 1 && hosts.front() == L"gitee.com");
+    primary.clear();
+    assert(download() == image && hosts.size() == 2 && hosts.back() == L"github.com");
+    primary = image;
+    primary.back() = 'x';
+    assert(download() == image && hosts.size() == 2);
+    secondary = primary;
+    assert(download().empty() && !error.empty() && hosts.size() == 2);
+    cancel = true;
+    assert(download().empty() && hosts.size() == 1);
+    stop = cancel = false;
+    found.source = UpdateSource::github;
+    secondary = image;
+    assert(download() == image && hosts.size() == 1 && hosts.front() == L"github.com");
+    found.tag = "native-v99.0.0/other";
+    assert(download().empty() && hosts.empty());
+    std::cout << "Gitee-first checks, GitHub fallback, manifest validation, downloads and cancellation passed.\n";
 }
 
 int main() {

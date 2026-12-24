@@ -1,4 +1,5 @@
-#include "update.hpp"
+#include "update-transport.hpp"
+#include <algorithm>
 #include "devices.hpp"
 #include "preferences.hpp"
 
@@ -19,8 +20,11 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::size_t maxExecutable = 16 * 1024 * 1024;
-constexpr auto releaseList = L"/repos/XiaoHang9527/peripheral-battery-tray/releases?per_page=30";
-constexpr auto downloadPrefix = L"/XiaoHang9527/peripheral-battery-tray/releases/download/";
+constexpr std::size_t maxList = 2 * 1024 * 1024;
+constexpr auto giteeList = L"/api/v5/repos/xiaohang_hw/peripheral-battery-tray/releases?per_page=30";
+constexpr auto githubList = L"/repos/XiaoHang9527/peripheral-battery-tray/releases?per_page=30";
+constexpr auto manifestName = L"peripheral-battery-tray-native.json";
+constexpr std::string_view tagPrefix = "native-v";
 constexpr auto stagingPrefix = L".pbt-native-update-";
 constexpr auto helperName = L"update-helper.exe";
 constexpr auto completedName = L"completed";
@@ -31,17 +35,12 @@ struct Internet {
     ~Internet() { if (handle) WinHttpCloseHandle(handle); }
 };
 
-struct Response {
-    std::string bytes;
-    DWORD code = 0;
-};
-
-Response get(const wchar_t* host, const std::wstring& path, std::size_t limit, bool json, const std::atomic_bool* stop) {
+std::string get(const wchar_t* host, const std::wstring& path, std::size_t limit, bool json, const std::atomic_bool* stop) {
     if (stop && *stop) return {};
-    const Internet session{WinHttpOpen(L"PeripheralBatteryTrayNative/0.1",
+    const Internet session{WinHttpOpen(L"PeripheralBatteryTrayNative/0.3",
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) return {};
-    WinHttpSetTimeouts(session.handle, 4000, 5000, 5000, 5000);
+    if (!WinHttpSetTimeouts(session.handle, 3000, 4000, 5000, 5000)) return {};
     const Internet connection{WinHttpConnect(session.handle, host, INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!connection.handle) return {};
     const Internet request{WinHttpOpenRequest(connection.handle, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
@@ -49,23 +48,22 @@ Response get(const wchar_t* host, const std::wstring& path, std::size_t limit, b
     if (!request.handle) return {};
     DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     if (!WinHttpSetOption(request.handle, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy))) return {};
-    const auto headers = json ? L"Accept: application/vnd.github+json\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS;
+    const auto headers = json ? L"Accept: application/json\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS;
     if (!WinHttpSendRequest(request.handle, headers, json ? static_cast<DWORD>(-1) : 0,
                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
         || !WinHttpReceiveResponse(request.handle, nullptr)) return {};
-    Response result;
-    DWORD size = sizeof(result.code);
+    DWORD code{}, size = sizeof(code);
     if (!WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &result.code, &size, WINHTTP_NO_HEADER_INDEX)) return {};
-    if (result.code != 200) return result;
+                            WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX) || code != 200) return {};
+    std::string result;
     std::array<char, 32768> buffer{};
-    const auto deadline = Clock::now() + std::chrono::seconds(json ? 30 : 180);
+    const auto deadline = Clock::now() + std::chrono::seconds(json ? 12 : 180);
     for (;;) {
         DWORD count = 0;
         if ((stop && *stop) || Clock::now() >= deadline || !WinHttpReadData(request.handle, buffer.data(),
-              static_cast<DWORD>(buffer.size()), &count) || result.bytes.size() + count > limit) return {};
+              static_cast<DWORD>(buffer.size()), &count) || result.size() + count > limit) return {};
         if (!count) return result;
-        result.bytes.append(buffer.data(), count);
+        result.append(buffer.data(), count);
     }
 }
 
@@ -160,51 +158,137 @@ bool launch(const fs::path& path, std::wstring arguments, HANDLE parent, PROCESS
     return started;
 }
 
-} // namespace
+constexpr auto gitee = UpdateSource::gitee;
+constexpr auto github = UpdateSource::github;
 
-UpdateResult checkForUpdate(const std::atomic_bool* stop) {
-    const auto response = get(L"api.github.com", releaseList, 2 * 1024 * 1024, true, stop);
-    if (response.code != 200) return {L"无法连接 GitHub，请稍后重试", {}, {}, 0};
-    return selectStableUpdate(response.bytes);
+const wchar_t* downloadHost(UpdateSource source) {
+    return source == gitee ? L"gitee.com" : L"github.com";
 }
 
-UpdateResult selectStableUpdate(const std::string& json) {
-    picojson::value root;
-    if (!picojson::parse(root, json).empty() || !root.is<picojson::array>()) {
-        return {L"无法读取 GitHub 发布信息", {}, {}, 0};
+std::wstring assetPath(UpdateSource source, const std::string& tag, const wchar_t* name) {
+    const auto prefix = source == gitee ? L"/xiaohang_hw/peripheral-battery-tray/releases/download/"
+                                        : L"/XiaoHang9527/peripheral-battery-tray/releases/download/";
+    return prefix + fromUtf8(tag) + L"/" + name;
+}
+
+const picojson::value* findAsset(const picojson::value& release, UpdateSource source,
+                                 const std::string& tag, const wchar_t* name) {
+    const auto& assets = release.get("assets");
+    if (!assets.is<picojson::array>()) return nullptr;
+    const auto url = toUtf8(std::wstring(L"https://") + downloadHost(source) + assetPath(source, tag, name));
+    for (const auto& asset : assets.get<picojson::array>()) {
+        if (field(asset, "name") == toUtf8(name) && field(asset, "browser_download_url") == url) return &asset;
     }
-    constexpr std::string_view prefix = "native-v";
-    const auto current = semver(toUtf8(version));
-    if (!current) return {L"本机版本号格式无效", {}, {}, 0};
-    auto newest = *current;
-    UpdateResult result{L"当前没有可用的更新", {}, {}, 0};
+    return nullptr;
+}
+
+bool parseJson(const std::string& text, picojson::value& value) {
+    auto pos = text.cbegin();
+    if (!picojson::parse(value, pos, text.cend()).empty()) return false;
+    return std::all_of(pos, text.cend(), [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
+}
+
+using Version = std::array<unsigned, 3>;
+std::optional<Version> releaseVersion(std::string_view tag) {
+    return tag.starts_with(tagPrefix) ? semver(tag.substr(tagPrefix.size())) : std::nullopt;
+}
+
+// Distinguish a valid "up to date" response from an unavailable or incomplete mirror.
+std::optional<UpdateResult> query(UpdateSource source, const Version& current,
+                                  const update_transport::Fetch& fetch, const std::atomic_bool* stop) {
+    const auto list = source == gitee ? fetch(L"gitee.com", giteeList, maxList, true, stop)
+                                      : fetch(L"api.github.com", githubList, maxList, true, stop);
+    picojson::value root;
+    if ((stop && *stop) || !parseJson(list, root) || !root.is<picojson::array>()) return std::nullopt;
+    const picojson::value* latest = nullptr;
+    Version newest{};
     for (const auto& release : root.get<picojson::array>()) {
-        const auto tag = field(release, "tag_name");
-        if (!tag.starts_with(prefix)) continue;
-        const auto number = semver(std::string_view(tag).substr(prefix.size()));
-        if (!number || *number <= newest) continue;
+        const auto number = releaseVersion(field(release, "tag_name"));
+        if (!number || (latest && *number <= newest)) continue;
         const auto& draft = release.get("draft");
         const auto& prerelease = release.get("prerelease");
-        const auto& assets = release.get("assets");
-        if (!draft.is<bool>() || draft.get<bool>() || !prerelease.is<bool>() || prerelease.get<bool>()
-            || !assets.is<picojson::array>()) continue;
-        const auto path = std::wstring(downloadPrefix) + fromUtf8(tag) + L"/" + nativeExe;
-        const auto url = toUtf8(L"https://github.com" + path);
-        for (const auto& asset : assets.get<picojson::array>()) {
-            if (field(asset, "name") != toUtf8(nativeExe) || field(asset, "browser_download_url") != url) continue;
-            auto digest = field(asset, "digest");
-            if (!digest.starts_with("sha256:")) continue;
-            digest.erase(0, 7);
-            const auto& bytes = asset.get("size");
-            if (!validDigest(digest) || !bytes.is<double>()) continue;
-            const double size = bytes.get<double>();
-            if (size <= 0 || size > maxExecutable || std::floor(size) != size) continue;
-            newest = *number;
-            result = {L"发现新版本 " + fromUtf8(tag.substr(prefix.size())), path, digest, static_cast<std::size_t>(size)};
-            break;
-        }
+        // Gitee omits draft on public releases. GitHub must explicitly mark them as published.
+        if ((source == github || release.contains("draft")) && (!draft.is<bool>() || draft.get<bool>())) continue;
+        if (!prerelease.is<bool>() || prerelease.get<bool>()) continue;
+        latest = &release;
+        newest = *number;
     }
+    if (!latest) return std::nullopt;
+    UpdateResult result;
+    result.source = source;
+    const auto label = source == gitee ? L" · Gitee" : L" · GitHub";
+    if (newest <= current) {
+        result.status = std::wstring(L"当前没有可用的更新") + label;
+        return result;
+    }
+    result.tag = field(*latest, "tag_name");
+    const auto* info = findAsset(*latest, source, result.tag, nativeExe);
+    if (!info) return std::nullopt;
+    picojson::value manifest;
+    if (source == gitee) {
+        // Gitee's public release list has no asset digest or size. Never trust an EXE alone.
+        if (!findAsset(*latest, source, result.tag, manifestName) || (stop && *stop)) return std::nullopt;
+        const auto json = fetch(downloadHost(source), assetPath(source, result.tag, manifestName), 4096, true, stop);
+        if (!parseJson(json, manifest) || field(manifest, "tag") != result.tag
+            || field(manifest, "name") != toUtf8(nativeExe)) return std::nullopt;
+        info = &manifest;
+        result.digest = field(manifest, "sha256");
+    } else {
+        result.digest = field(*info, "digest");
+        if (!result.digest.starts_with("sha256:")) return std::nullopt;
+        result.digest.erase(0, 7);
+    }
+    const auto& bytes = info->get("size");
+    if (!validDigest(result.digest) || !bytes.is<double>()) return std::nullopt;
+    const double size = bytes.get<double>();
+    if (size <= 0 || size > maxExecutable || std::floor(size) != size) return std::nullopt;
+    result.size = static_cast<std::size_t>(size);
+    result.status = L"发现新版本 " + fromUtf8(result.tag.substr(tagPrefix.size())) + label;
     return result;
+}
+
+} // namespace
+
+UpdateResult update_transport::check(const Fetch& fetch, const std::atomic_bool* stop) {
+    const auto current = semver(toUtf8(version));
+    if (!current) return {L"本机版本号格式无效", {}, {}, 0};
+    for (auto source : {gitee, github}) {
+        if (stop && *stop) return {};
+        auto result = query(source, *current, fetch, stop);
+        if (stop && *stop) return {};
+        if (result) return *result;
+    }
+    return {L"Gitee 和 GitHub 均无法检查更新，请稍后重试", {}, {}, 0};
+}
+
+UpdateResult checkForUpdate(const std::atomic_bool* stop) {
+    return update_transport::check(get, stop);
+}
+
+std::string update_transport::download(const UpdateResult& release, std::wstring& error,
+                                       const Fetch& fetch, const std::atomic_bool* stop) {
+    error.clear();
+    const auto number = releaseVersion(release.tag);
+    const auto current = semver(toUtf8(version));
+    if (!number || !current || *number <= *current || !release.size || release.size > maxExecutable
+        || !validDigest(release.digest)) {
+        error = L"缺少可校验的更新文件";
+        return {};
+    }
+    // The fallback must match the exact version, size and digest the user agreed to install.
+    bool invalid = false;
+    for (auto source : {gitee, github}) {
+        if (source == gitee && release.source == github) continue;
+        if (stop && *stop) return {};
+        auto bytes = fetch(downloadHost(source), assetPath(source, release.tag, nativeExe), release.size, false, stop);
+        if (stop && *stop) return {};
+        if (bytes.empty()) continue;
+        if (bytes.size() == release.size && nativeExecutable(bytes) && sha256(bytes) == release.digest) return bytes;
+        invalid = true;
+    }
+    if (invalid) error = L"更新文件校验失败，已停止安装";
+    else error = L"更新下载失败，请稍后重试";
+    return {};
 }
 
 void discardUpdate(const fs::path& stage) {
@@ -237,10 +321,6 @@ fs::path stageUpdate(const UpdateResult& release, std::wstring& error, const std
         error = L"请保留原始程序文件名后再更新";
         return {};
     }
-    if (!release.size || release.size > maxExecutable || !validDigest(release.digest)) {
-        error = L"缺少可校验的更新文件";
-        return {};
-    }
     GUID id{};
     if (FAILED(CoCreateGuid(&id))) {
         error = L"无法准备更新目录";
@@ -254,18 +334,13 @@ fs::path stageUpdate(const UpdateResult& release, std::wstring& error, const std
         error = L"当前程序目录不可写，无法安装更新";
         return {};
     }
-    const auto response = get(L"github.com", release.downloadPath, release.size, false, stop);
-    if (response.code != 200) {
-        error = response.code ? L"下载失败，GitHub 返回 HTTP " + std::to_wstring(response.code) : L"下载连接中断或超时";
-    } else if (response.bytes.size() != release.size) error = L"下载文件大小与发布信息不符";
-    else if (!nativeExecutable(response.bytes)) error = L"更新文件不是有效的 Windows x64 程序";
-    else if (sha256(response.bytes) != release.digest) error = L"更新文件 SHA-256 校验未通过";
-    if (!error.empty()) {
+    const auto bytes = update_transport::download(release, error, get, stop);
+    if (bytes.empty() || (stop && *stop)) {
         removeStage(stage);
         return {};
     }
     std::ofstream output(stage / L"download.exe", std::ios::binary);
-    output.write(response.bytes.data(), static_cast<std::streamsize>(response.bytes.size()));
+    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     output.close();
     if (!output || !fs::copy_file(executable, stage / helperName, fileError)) {
         removeStage(stage);

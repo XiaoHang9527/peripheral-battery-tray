@@ -55,6 +55,7 @@ jobs:
           name: native-release
           path: |
             windows-native/dist/peripheral-battery-tray-native.exe
+            windows-native/dist/peripheral-battery-tray-native.json
             windows-native/dist/PicoJSON-LICENSE.txt
           if-no-files-found: error
 

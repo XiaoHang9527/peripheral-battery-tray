@@ -1546,7 +1546,7 @@ int App::overviewDeviceHeight() const {
 }
 
 int App::overviewNoticeHeight() const {
-    const bool updateButton = !available_.downloadPath.empty() && !downloading_;
+    const bool updateButton = !available_.tag.empty() && !downloading_;
     return status_.empty() && !updateButton ? 12 : 38;
 }
 
@@ -1616,7 +1616,7 @@ void App::placeControls(bool batchPositions) {
     place(logs, 104, optionsTop + 43, 72, 29, !settings_ && expanded_);
     place(openRepository, 177, optionsTop + 43, 96, 29, !settings_ && expanded_);
     place(update, 274, optionsTop + 43, 78, 29, !settings_ && expanded_);
-    place(installUpdate, 265, footer - 34, 87, 25, !settings_ && !available_.downloadPath.empty() && !downloading_);
+    place(installUpdate, 265, footer - 34, 87, 25, !settings_ && !available_.tag.empty() && !downloading_);
 
     form(systemTheme, 16, 82, 108, 43);
     form(lightTheme, 130, 82, 108, 43);
@@ -2480,7 +2480,7 @@ void App::paintPanel(HDC target) {
         }
         rule(0, footer, panelWidth);
         if (!status_.empty()) {
-            line(16, footer - 34, available_.downloadPath.empty() ? 336 : 241, 24, status_, colors.secondary);
+            line(16, footer - 34, available_.tag.empty() ? 336 : 241, 24, status_, colors.secondary);
         }
     }
     RestoreDC(dc, snapshot);
@@ -2628,7 +2628,7 @@ void App::updateCheck() {
     if (checking_) return;
     if (updater_.joinable()) updater_.join();
     checking_ = true;
-    status_ = L"正在检查更新…";
+    status_ = L"正在检查更新 · Gitee 优先";
     available_ = {};
     placeControls();
     redraw();
@@ -2667,14 +2667,15 @@ void App::endUpdate() {
 }
 
 void App::downloadUpdate() {
-    if (checking_ || available_.downloadPath.empty()) return;
+    if (checking_ || available_.tag.empty()) return;
     keepOpen_ = true;
     const auto choice = MessageBoxW(panel_, L"下载并验证新版后，程序将退出并重新启动。现在更新吗？",
                                     L"外设电量", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION);
     keepOpen_ = false;
     if (choice != IDYES) return;
     checking_ = downloading_ = true;
-    status_ = L"正在下载并校验更新…";
+    status_ = available_.source == UpdateSource::gitee
+        ? L"正在下载并校验更新 · Gitee 优先" : L"正在下载并校验更新 · GitHub";
     placeControls();
     redraw();
     updater_ = std::thread([this, selectedRelease = available_] {

@@ -72,7 +72,15 @@ try {
     $notice = [regex]::Match($jsonSource, '(?s)^/\*(.*?)\*/').Groups[1].Value
     $notice -replace '(?m)^ \* ?','' |
         Set-Content -LiteralPath (Join-Path $output 'PicoJSON-LICENSE.txt') -Encoding utf8
-    Get-Item -LiteralPath $name | Select-Object FullName, Length
+    $exe = Get-Item -LiteralPath $name
+    $manifest = [ordered]@{
+        tag = "native-v$version"
+        name = $exe.Name
+        size = $exe.Length
+        sha256 = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+    } | ConvertTo-Json -Compress
+    $manifest | Set-Content -LiteralPath (Join-Path $output 'peripheral-battery-tray-native.json') -Encoding ascii
+    $exe | Select-Object FullName, Length
 } finally {
     $env:TEMP = $temp
     $env:TMP = $tmp

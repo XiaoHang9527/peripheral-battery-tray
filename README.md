@@ -4,11 +4,11 @@
 
 ## 下载
 
-**[下载 Windows x64 便携版](https://github.com/XiaoHang9527/peripheral-battery-tray/releases/latest/download/peripheral-battery-tray-native.exe)** · [GitHub 发行版](https://github.com/XiaoHang9527/peripheral-battery-tray/releases) · [Gitee 发行版](https://gitee.com/xiaohang_hw/peripheral-battery-tray/releases)
+**下载 Windows x64 便携版 v0.3.1** · [Gitee 下载](https://gitee.com/xiaohang_hw/peripheral-battery-tray/releases/download/native-v0.3.1/peripheral-battery-tray-native.exe) · [GitHub 下载](https://github.com/XiaoHang9527/peripheral-battery-tray/releases/download/native-v0.3.1/peripheral-battery-tray-native.exe)
 
-支持 Windows 10 / 11 x64。下载 `peripheral-battery-tray-native.exe` 后直接运行，无需安装 Python。升级时可在「更多操作」中检查更新，或退出旧版后替换 EXE。程序内更新使用 GitHub Releases。
+支持 Windows 10 / 11 x64。下载 `peripheral-battery-tray-native.exe` 后直接运行，无需安装 Python。升级时可在「更多操作」中检查更新，或退出旧版后替换 EXE。Windows 版从 v0.3.1 起优先使用 Gitee，连接失败时自动切换到 GitHub。v0.3.0 及更早版本仍从 GitHub 检查更新。
 
-**[v0.3.0 更新说明](CHANGELOG.md)** · [GitHub 源码](https://github.com/XiaoHang9527/peripheral-battery-tray) · [Gitee 源码](https://gitee.com/xiaohang_hw/peripheral-battery-tray)
+**[v0.3.1 更新说明](CHANGELOG.md)** · [Gitee 发行版](https://gitee.com/xiaohang_hw/peripheral-battery-tray/releases) · [GitHub 发行版](https://github.com/XiaoHang9527/peripheral-battery-tray/releases) · [Gitee 源码](https://gitee.com/xiaohang_hw/peripheral-battery-tray) · [GitHub 源码](https://github.com/XiaoHang9527/peripheral-battery-tray)
 
 ## 界面截图
 

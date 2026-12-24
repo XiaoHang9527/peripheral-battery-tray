@@ -26,7 +26,8 @@ Windows 10 / 11 x64。构建后，从仓库根目录运行 `windows-native/dist/
 - 跟随 Windows、浅色和深色外观可即时切换。0.3.0 起，开关、外观、排序等设置自动保存。输入数值后停顿约 0.65 秒或离开输入框即保存，超出范围的输入在离开时恢复原值。「完成」返回概览。
 - 设置和运行日志默认放在 `%LOCALAPPDATA%\PeripheralBatteryTrayNative`。该目录不可写时，使用程序旁的 `.data/native`。在程序旁建立空文件 `portable.mode` 可主动使用随身设置。
 - 「概览 → 更多操作 → GitHub 仓库」使用 Windows 默认浏览器打开项目主页。
-- 「更多操作 → 检查更新」只选择正式发布，跳过草稿和预发布。用户确认后才下载，程序验证文件大小和 GitHub 提供的 SHA-256，再退出、替换并重新启动。成功更新后，程序目录中的 `.pbt-native-previous.exe.bak` 保存上一个版本。
+- 「更多操作 → 检查更新」只选择正式发布，跳过草稿和预发布。从 0.3.1 起先查询 Gitee，网络失败、列表异常或新版缺少有效校验文件时自动查询 GitHub。Gitee 正常返回当前版本时不再访问 GitHub。结果末尾显示所用平台。
+- 用户确认后才下载程序。Gitee 下载失败或文件校验失败时会尝试 GitHub 的同版本文件。两次下载使用同一份文件大小和 SHA-256 校验值，并检查 Windows x64 程序格式。校验失败不会替换原程序。成功更新后，程序目录中的 `.pbt-native-previous.exe.bak` 保存上一个版本。
 
 ## 多设备管理
 
@@ -73,8 +74,10 @@ Windows 10 / 11 x64。构建后，从仓库根目录运行 `windows-native/dist/
 检查会查询接收器，需先退出正在运行的外设电量实例。
 
 发布原生版时修改 `update.hpp` 中的版本号，使用独立标签 `native-vX.Y.Z`。
-GitHub Actions 在两版测试通过后上传 `peripheral-battery-tray-native.exe` 和 `PicoJSON-LICENSE.txt`。
+GitHub Actions 在两版测试通过后上传 `peripheral-battery-tray-native.exe`、`peripheral-battery-tray-native.json` 和 `PicoJSON-LICENSE.txt`。同步发布到 Gitee 时使用相同标签和这三份原始附件，避免不同构建生成的 EXE 混用。Gitee 同步需单独执行。
+
+Gitee 发行列表不含文件摘要。构建脚本生成的 JSON 包含 `tag`、`name`、`size` 和 `sha256`，用于在 Gitee 独立完成检查。GitHub 备用路径使用 GitHub Releases 返回的附件大小和摘要。两边均只接受本项目对应版本的固定附件地址。
 原生版为 GitHub 仓库的最新正式发布。Python 版使用独立的 `vX.Y.Z` 标签和专用更新包。
 
-GitHub 发布信息由内置的 [PicoJSON 1.3.0](https://github.com/kazuho/picojson/tree/v1.3.0) 解析，
+发布信息由内置的 [PicoJSON 1.3.0](https://github.com/kazuho/picojson/tree/v1.3.0) 解析，
 许可证和版权声明位于 `third_party/picojson.h`。

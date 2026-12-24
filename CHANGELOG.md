@@ -1,5 +1,15 @@
 # 外设电量更新记录
 
+## Windows v0.3.1 · 2026-12-24
+
+- 检查更新优先访问 Gitee，连接失败或新版校验信息不可用时自动切换至 GitHub。检查结果显示实际来源。
+- Gitee 下载失败或校验未通过时，自动尝试 GitHub 上的同一版本。仅安装与已确认版本的大小和 SHA-256 一致的 Windows x64 程序。
+- 发行附件新增 `peripheral-battery-tray-native.json`，供程序自动校验版本、文件名、大小和 SHA-256。手动安装只需下载 EXE。
+
+### 从 v0.3.0 升级
+
+打开「更多操作 → 检查更新」，发现 v0.3.1 后点击「下载更新」并确认。旧版本仍通过 GitHub 获取这次更新。若无法访问 GitHub，可从 [Gitee 发行页](https://gitee.com/xiaohang_hw/peripheral-battery-tray/releases/tag/native-v0.3.1) 下载 EXE，退出旧版后在原目录替换并运行，原有设置会保留。升级后再检查更新将优先使用 Gitee。
+
 ## Windows v0.3.0
 
 本次正式版包含自 v0.1.7 以来的多设备管理、界面和刷新策略改进。
