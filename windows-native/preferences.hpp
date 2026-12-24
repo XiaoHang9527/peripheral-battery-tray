@@ -9,6 +9,13 @@ namespace pbt {
 
 enum class Theme { system, light, dark };
 
+struct DevicePolicy {
+    // Zero inherits the global setting. Rank zero places new devices after explicitly ordered ones.
+    int low = 0, interval = 0, rank = 0;
+    bool notify = true;
+    bool operator==(const DevicePolicy&) const = default;
+};
+
 struct Options {
     Theme theme = Theme::system;
     int interval = 60;
@@ -18,6 +25,23 @@ struct Options {
     int logSize = 512;
     int logCopies = 1;
     int logDays = 0;
+    std::wstring pinned;
+    std::map<std::wstring, DevicePolicy> profiles;
+
+    bool operator==(const Options&) const = default;
+
+    DevicePolicy policy(const std::wstring& id) const {
+        const auto it = profiles.find(id);
+        return it == profiles.end() ? DevicePolicy{} : it->second;
+    }
+    int thresholdFor(const std::wstring& id) const {
+        const int value = policy(id).low;
+        return value ? value : low;
+    }
+    int intervalFor(const std::wstring& id) const {
+        const int value = policy(id).interval;
+        return value ? value : interval;
+    }
 };
 
 std::filesystem::path executablePath();
@@ -42,7 +66,7 @@ public:
 private:
     std::wstring read(const wchar_t* section, const wchar_t* key, const wchar_t* fallback) const;
     bool write(const wchar_t* section, const wchar_t* key, const wchar_t* value) const;
-    int number(const wchar_t* key, int fallback, int low, int high) const;
+    int number(const wchar_t* key, int fallback, int low, int high, const wchar_t* section = L"tray") const;
     std::filesystem::path path_;
 };
 

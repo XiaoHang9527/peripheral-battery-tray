@@ -14,6 +14,10 @@
 #include <utility>
 
 namespace pbt {
+#ifdef PBT_TEST_TRANSPORT
+std::vector<HidInterface> simulatedInterfaces();
+std::vector<std::uint8_t> simulateExchange(const HidInterface&, Report);
+#endif
 namespace {
 
 using namespace std::chrono_literals;
@@ -50,6 +54,9 @@ public:
 };
 
 HANDLE openHid(const std::wstring& path, DWORD access, bool overlapped = false) {
+#ifdef PBT_TEST_TRANSPORT
+    return INVALID_HANDLE_VALUE;
+#endif
     return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                        overlapped ? FILE_FLAG_OVERLAPPED : 0, nullptr);
 }
@@ -119,15 +126,27 @@ Bytes receive(const HidInterface& device, HANDLE reader, Match match, Clock::tim
     return {};
 }
 
+struct PollGuard {
+    bool (*allowed)(const InputActivity&) = nullptr;
+    InputActivity activity{};
+    bool blocked() const { return allowed && !allowed(activity); }
+};
+
 class Link {
 public:
-    Link(const HidInterface& device, const std::atomic_bool& stop, const HidInterface* output = nullptr)
+    Link(const HidInterface& device, const std::atomic_bool& stop, const HidInterface* output = nullptr,
+         PollGuard guard = {})
         : reader_(openHid(device.path, GENERIC_READ, true)),
           writer_(openHid((output ? *output : device).path, GENERIC_WRITE, true)),
-          device_(device), output_(output ? *output : device), stop_(stop) {}
+          device_(device), output_(output ? *output : device), stop_(stop), guard_(guard) {}
 
     template<typename Match>
     Bytes exchange(Bytes request, Match match, std::chrono::milliseconds timeout) const {
+        if (stop_ || guard_.blocked()) return {};
+#ifdef PBT_TEST_TRANSPORT
+        auto reply = simulateExchange(device_, request);
+        return !reply.empty() && match(reply) ? reply : Bytes{};
+#endif
         if (!reader_ || !writer_ || stop_) return {};
         HidD_FlushQueue(reader_.value);
         const auto deadline = Clock::now() + timeout;
@@ -138,6 +157,7 @@ private:
     Handle reader_, writer_;
     const HidInterface& device_, &output_;
     const std::atomic_bool& stop_;
+    PollGuard guard_;
 };
 
 bool sameContainer(const HidInterface& a, const HidInterface& b) {
@@ -307,7 +327,8 @@ Bytes featureExchange(HANDLE handle, Bytes packet, std::chrono::milliseconds del
     return packet;
 }
 
-std::optional<Reading> queryVendor(const std::wstring& path, const Vendor& model) {
+std::optional<Reading> queryVendor(const std::wstring& path, const Vendor& model, PollGuard guard,
+                                   const std::atomic_bool& cancelled) {
     auto handle = openHid(path, GENERIC_READ | GENERIC_WRITE);
     if (handle == INVALID_HANDLE_VALUE) {
         const auto fullAccessError = GetLastError();
@@ -318,7 +339,7 @@ std::optional<Reading> queryVendor(const std::wstring& path, const Vendor& model
         noteHid(std::move(message), true);
     }
     const Handle featureDevice(handle);
-    if (!featureDevice) return std::nullopt;
+    if (!featureDevice || cancelled || guard.blocked()) return std::nullopt;
     if (model.transaction) {
         const auto read = [&](unsigned command) {
             Bytes request(91);
@@ -330,7 +351,7 @@ std::optional<Reading> queryVendor(const std::wstring& path, const Vendor& model
             return razerValue(featureExchange(featureDevice.value, request, 20ms), request);
         };
         const auto level = read(0x80);
-        if (!level) return std::nullopt;
+        if (!level || cancelled || guard.blocked()) return std::nullopt;
         return Reading{(*level * 100 + 127) / 255, read(0x84) == 1};
     }
     Bytes request(65);
@@ -339,19 +360,26 @@ std::optional<Reading> queryVendor(const std::wstring& path, const Vendor& model
     return sinowealthReading(featureExchange(featureDevice.value, std::move(request), model.page ? 100ms : 50ms));
 }
 
-std::optional<Reading> readVendor(const HidInterface& device, const Vendor& model) {
+std::optional<Reading> readVendor(const HidInterface& device, const Vendor& model, PollGuard guard,
+                                  const std::atomic_bool& stop) {
     // Each interface can retain one outstanding synchronous call without blocking other devices.
     static std::map<std::wstring, std::future<std::optional<Reading>>> pending;
     std::erase_if(pending, [](const auto& item) { return item.second.wait_for(0ms) == std::future_status::ready; });
     if (pending.contains(device.instance)) return std::nullopt;
     try {
-        std::packaged_task query([path = device.path, model] {
-            return queryVendor(path, model);
+        const auto cancelled = std::make_shared<std::atomic_bool>(false);
+        std::packaged_task query([path = device.path, model, guard, cancelled] {
+            return queryVendor(path, model, guard, *cancelled);
         });
         auto reply = query.get_future();
         std::thread(std::move(query)).detach();
-        if (reply.wait_for(1500ms) == std::future_status::ready) return reply.get();
+        const auto deadline = Clock::now() + 1500ms;
+        while (!stop && Clock::now() < deadline) {
+            if (reply.wait_for(25ms) == std::future_status::ready) return reply.get();
+        }
+        *cancelled = true;
         pending.emplace(device.instance, std::move(reply));
+        if (stop) return std::nullopt;
         noteHid(std::wstring(model.name) + L" Feature 读取超时，等待此接口的请求结束");
     } catch (const std::system_error&) {
         noteHid(std::wstring(model.name) + L" Feature 读取线程启动失败", true);
@@ -389,6 +417,9 @@ std::string toUtf8(std::wstring_view input) {
 }
 
 std::vector<HidInterface> enumerateHid() {
+#ifdef PBT_TEST_TRANSPORT
+    return simulatedInterfaces();
+#endif
     GUID guid{};
     HidD_GetHidGuid(&guid);
     const auto info = SetupDiGetClassDevsW(&guid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -452,11 +483,12 @@ std::vector<std::wstring> takeHidDiagnostics() {
     return std::exchange(log.messages, {});
 }
 
-std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, int retention, bool refresh,
-                                    bool rescan, const InputActivities& activity, bool (*allowAutomatic)()) {
+std::vector<Device> Scanner::sample(const std::atomic_bool& stop, const Options& options, const RefreshRequest& request,
+                                    bool rescan, const InputActivities& activity, bool (*allowAutomatic)(const InputActivity&)) {
     using Protocol = Candidate::Protocol;
+    const bool manual = request.manual();
     const auto started = Clock::now();
-    if (refresh || rescan || started >= inventoryDue_) {
+    if (request.all || rescan || started >= inventoryDue_) {
         interfaces_ = enumerateHid();
         inventoryDue_ = Clock::now() + 30s;
     }
@@ -465,7 +497,7 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
         InputActivity latest;
         for (const auto& source : interfaces_) {
             if (source.page != 1 || (source.usage != 2 && source.usage != 6)) continue;
-            const auto it = activity.find(source.path);
+            const auto it = activity.find(inputKey(source.path));
             if (it != activity.end() && it->second.last > latest.last && sameContainer(source, target)) latest = it->second;
         }
         return latest;
@@ -483,13 +515,13 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
             if (!receivers.insert(hid.instance).second) continue;
             const bool unifying = hid.usage == 2 && (hid.pid == 0xc52b || hid.pid == 0xc532);
             auto& receiver = receiverActivity_[hid.instance];
-            if (!refresh && unifying && Clock::now() >= receiver.due) {
+            if (!manual && unifying && Clock::now() >= receiver.due) {
                 const auto shortHid = std::find_if(interfaces_.begin(), interfaces_.end(), [&](const auto& peer) {
                     return peer.page == 0xff00 && peer.usage == 1 && peer.input == 7 && peer.output == 7
                         && sameContainer(peer, hid) && physicalCollection(peer.instance) == physicalCollection(hid.instance);
                 });
                 const auto counters = shortHid != interfaces_.end() ? readUnifyingActivity(hid, *shortHid, stop) : std::nullopt;
-                receiver.observe(counters, Clock::now());
+                receiver.observe(counters, Clock::now(), inputFor(hid));
             }
             const auto collectSlots = [&](auto timeout) {
                 std::optional<Link> discovery;
@@ -498,8 +530,9 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
                     if (!entries_.contains(key)) {
                         auto& probe = receiver.discovery[slot - 1];
                         const auto now = Clock::now();
-                        if (!refresh && (!unifying || !probe.ready(receiver.slots[slot - 1], now)
-                            || !allowAutomatic || !allowAutomatic())) continue;
+                        const auto& latest = receiver.slots[slot - 1];
+                        if (manual ? !request.matches(key)
+                                   : (!unifying || !probe.ready(latest, now) || !allowAutomatic || !allowAutomatic(latest))) continue;
                         if (!discovery) discovery.emplace(hid, stop);
                         probe = {now + 15s, now};
                         const auto response = askHidpp(*discovery, slot, 0, 1, {}, timeout);
@@ -511,7 +544,7 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
             };
             const auto begin = candidates.size();
             collectSlots(200ms);
-            if (refresh && candidates.size() == begin && !stop) collectSlots(350ms);
+            if (request.all && candidates.size() == begin && !stop) collectSlots(350ms);
         } else if (const auto* name = matchRapoo(hid)) {
             candidates.push_back({hid, Protocol::rapoo, name});
         } else if (const auto* model = matchVendor(hid)) {
@@ -537,30 +570,47 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
         if (device.key.empty()) {
             device.key = key;
             device.name = candidate.name;
+            device.profile = profileKey(key);
+            device.vid = hid.vid;
+            device.pid = hid.pid;
+            device.slot = candidate.slot;
+            switch (candidate.protocol) {
+            case Protocol::logitech: device.protocol = L"Logitech HID++"; break;
+            case Protocol::compx: device.protocol = L"Compx HID"; break;
+            case Protocol::rapoo: device.protocol = L"Rapoo HID"; break;
+            case Protocol::vendor: device.protocol = candidate.vendor->transaction ? L"Razer HID" : L"Sinowealth HID"; break;
+            }
         }
         if (!device.present) {
             device.disconnected = {};
             state.schedule = {};
+            state.completed = {};
+            state.pendingLevel.reset();
             state.named = state.kindKnown = false;
         }
-        if (!device.present || refresh) {
+        if (!device.present || request.matches(key)) {
             state.features.clear();
             state.percentage.reset();
             state.failures = 0;
             if (logitech) state.named = state.kindKnown = false;
         }
         device.present = true;
-        if (!refresh) {
-            const auto latest = logitech ? receiverActivity_.at(hid.instance).slots[candidate.slot - 1] : inputFor(hid);
-            if (!state.schedule.ready(latest, Clock::now()) || !allowAutomatic || !allowAutomatic()) continue;
-        }
+        const int interval = options.intervalFor(device.profile);
+        // Recompute after a settings change without discarding the last input/attempt or the failure backoff.
+        if (state.completed != Clock::time_point{} && (!state.failures || device.readingUnconfirmed))
+            state.schedule.due = state.completed + std::chrono::seconds(interval);
+        const auto latest = logitech ? receiverActivity_.at(hid.instance).slots[candidate.slot - 1] : inputFor(hid);
+        if (manual ? !request.matches(key) : (!allowAutomatic || !state.schedule.ready(latest, Clock::now()))) continue;
+        const PollGuard guard{manual ? nullptr : allowAutomatic, latest};
+        if (guard.blocked()) continue;
         state.schedule.attempted = Clock::now();
+        device.lastAttempt = std::chrono::system_clock::now();
 
         std::optional<Reading> reading;
         device.readingUnconfirmed = false;
         switch (candidate.protocol) {
         case Protocol::compx: {
-            const Link link(hid, stop);
+            const Link link(hid, stop, nullptr, guard);
             if (!state.named) {
                 const auto reply = askCompx(link, compxModelCommand, stop);
                 if (!reply.empty()) {
@@ -580,7 +630,7 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
             break;
         }
         case Protocol::logitech: {
-            const Link link(hid, stop);
+            const Link link(hid, stop, nullptr, guard);
             if (!state.named) {
                 const auto identity = hidppFeature(link, candidate.slot, hidppNameFeature, state.features);
                 if (identity && *identity != 0) {
@@ -626,10 +676,15 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
             break;
         }
         case Protocol::vendor:
-            reading = readVendor(hid, *candidate.vendor);
+            reading = readVendor(hid, *candidate.vendor, guard, stop);
             break;
         }
 
+        if (stop) return {};
+        if (!logitech && reading && !acceptHidLevel(*reading, device.reading, state.pendingLevel)) {
+            device.readingUnconfirmed = true;
+            reading.reset();
+        }
         if (reading) {
             device.acceptReading(*reading, std::chrono::system_clock::now());
             state.failures = 0;
@@ -645,15 +700,16 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
         constexpr int backoff[] = {0, 60, 120, 180, 300};
         constexpr int logitechBackoff[] = {0, 15, 30, 60, 60};
         const int delay = state.failures ? (logitech ? logitechBackoff : backoff)[state.failures] : interval;
-        state.schedule.due = Clock::now() + std::chrono::seconds(device.readingUnconfirmed && state.failures == 1 ? 3 : delay);
+        state.completed = Clock::now();
+        state.schedule.due = state.completed + std::chrono::seconds(device.readingUnconfirmed ? interval : delay);
         if (logitech && hid.usage == 2 && (hid.pid == 0xc52b || hid.pid == 0xc532)) {
             receiverActivity_.at(hid.instance).queriedDevice(candidate.slot, Clock::now());
         }
     }
 
-    if (refresh || rescan || Clock::now() >= bluetoothDue_) {
+    if (request.wantsBluetooth() || rescan || (!manual && Clock::now() >= bluetoothDue_)) {
         bluetoothDevices_ = connectedBluetoothDevices(stop);
-        bluetoothDue_ = Clock::now() + std::chrono::seconds(std::min(interval, 30));
+        bluetoothDue_ = Clock::now() + std::chrono::seconds(std::min(options.interval, 30));
     }
     if (stop) return {};
     const auto now = Clock::now();
@@ -664,15 +720,17 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
         auto& device = state.device;
         const bool reconnected = !device.present;
         device.key = key;
+        if (device.profile.empty()) device.profile = profileKey(key);
+        device.protocol = bluetooth.lowEnergy ? L"Bluetooth LE" : L"Bluetooth Audio";
         device.name = bluetooth.name;
         device.bluetooth = device.present = true;
         device.disconnected = {};
-        const bool hasReportTime = bluetooth.reportedAt != std::chrono::system_clock::time_point{};
         if (!reconnected && device.fresh == bluetooth.level.has_value()
             && (!bluetooth.level || (bluetooth.level == device.reading.level
-                && (!hasReportTime || bluetooth.reportedAt == device.updated)))) continue;
+                && bluetooth.reportedAt == device.updated))) continue;
         if (bluetooth.level) {
-            device.acceptReading(Reading{bluetooth.level}, hasReportTime ? bluetooth.reportedAt : std::chrono::system_clock::now());
+            // A Windows cache lookup is not evidence of a new report.
+            device.acceptReading(Reading{bluetooth.level}, bluetooth.reportedAt);
         } else device.fresh = false;
     }
 
@@ -683,7 +741,7 @@ std::vector<Device> Scanner::sample(const std::atomic_bool& stop, int interval, 
             device.present = device.fresh = false;
             device.disconnected = now;
         }
-        if (!device.present && now >= device.disconnected + std::chrono::minutes(retention)) {
+        if (!device.present && now >= device.disconnected + std::chrono::minutes(options.retention)) {
             it = entries_.erase(it);
         } else {
             result.push_back(device);

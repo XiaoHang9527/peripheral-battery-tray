@@ -1,20 +1,271 @@
 #include "devices.hpp"
+#include "reading-text.hpp"
+#include "update.hpp"
+#include "device-management.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <iostream>
 
 using namespace pbt;
 
+namespace pbt {
+// Test build: no Bluetooth backend or real HID handles.
+static std::vector<unsigned> queries;
+static int keyboardLevel = 80, systemReads = 0;
+static bool respond = true;
+
+std::vector<HidInterface> simulatedInterfaces() {
+    return {
+        {L"keys", L"keyboard", {1}, 0x3554, 0xfa09, 0xff02, 2, 20, 20, 0},
+        {L"rawKeys#{HID}\\KBD", L"input", {1}, 0x3554, 0xfa09, 1, 6, 8, 0, 0},
+        {L"long", L"receiver", {2}, 0x046d, 0xc52b, 0xff00, 2, 20, 20, 0},
+        {L"short", L"receiver", {2}, 0x046d, 0xc52b, 0xff00, 1, 7, 7, 0}
+    };
+}
+
+std::vector<BluetoothDevice> connectedBluetoothDevices(const std::atomic_bool&) {
+    ++systemReads;
+    return {{17, L"Remote", 75}};
+}
+
+std::vector<std::uint8_t> simulateExchange(const HidInterface& hid, Report packet) {
+    std::vector<std::uint8_t> reply(20);
+    if (hid.instance == L"keyboard") {
+        queries.push_back(0);
+        reply[0] = 0x13;
+        reply[1] = packet[1] | 0x80;
+        reply[5] = static_cast<std::uint8_t>(keyboardLevel);
+        reply[6] = 1;
+        reply[10] = 0xcd;
+        reply[19] = checksum(Report(reply).first(19));
+    } else if (packet[1] == 0xff) {
+        assert(packet[2] == 0x83 && packet[3] == 0xb3);
+        std::copy_n(packet.begin(), 4, reply.begin());
+        reply[0] = 0x11;
+    } else {
+        queries.push_back(packet[1]);
+        if (!respond || packet[1] > 2) return {};
+        std::copy_n(packet.begin(), 4, reply.begin());
+        if (packet[2] == 0 && (packet[3] >> 4) == 1) reply[4] = 2;
+        else if (packet[2] == 0 && packet[4] == 0x10) reply[4] = 5;
+        else if (packet[2] == 5) reply[4] = 90;
+    }
+    return reply;
+}
+} // namespace pbt
+
+void testScanner() {
+    Scanner scanner;
+    Options settings;
+    std::atomic_bool stop = false;
+    const auto run = [&](const RefreshRequest& request, const InputActivities& activity = {}, bool passive = false) {
+        queries.clear();
+        return scanner.sample(stop, settings, request, false, activity,
+            passive ? +[](const InputActivity&) { return false; } : +[](const InputActivity&) { return true; });
+    };
+    const auto only = [](unsigned slot) {
+        return !queries.empty() && std::all_of(queries.begin(), queries.end(), [=](auto n) { return n == slot; });
+    };
+    const auto initial = run({});
+    assert(queries.empty() && initial.size() == 2 && systemReads == 1);
+    InputActivities input;
+    input[L"otherKeyboard"].observe(Clock::now());
+    run({}, input);
+    assert(queries.empty());
+    assert(inputKey(L"USB&MI_01&COL01#8&1#{HID}") == inputKey(L"USB&MI_01&COL01#8&1#{MOUSE}"));
+    assert(inputKey(L"USB&MI_01&COL01#8&1#{HID}") != inputKey(L"USB&MI_01&COL02#8&1#{MOUSE}"));
+    input[inputKey(L"rawKeys#{KEYBOARD}")].observe(Clock::now());
+    run({}, input, true);
+    assert(queries.empty());
+    run({}, input);
+    assert(only(0));
+    run({}, input);
+    assert(queries.empty());
+    settings.profiles[profileKey(L"keyboard")].interval = 5;
+    run({});
+    assert(queries.empty());
+    input[L"rawKeys"].observe(Clock::now() - 6s);
+    run({}, input);
+    assert(queries.empty());
+    const RefreshRequest mouse{false, {L"receiver:1"}};
+    run(mouse);
+    assert(only(1));
+    run({false, {L"receiver:2"}});
+    assert(only(2));
+    respond = false;
+    const auto failed = run(mouse);
+    assert(only(1) && systemReads == 1);
+    for (const auto& d : failed) if (d.key == L"receiver:1") assert(d.lastAttempt != WallTime{} && !d.fresh);
+    assert(refreshSummary(mouse, failed) == L"1 未响应");
+    respond = true;
+    const RefreshRequest remote{false, {L"bluetooth:17"}};
+    const auto cached = run(remote);
+    assert(queries.empty() && systemReads == 2 && refreshSummary(remote, cached) == L"1 系统读数");
+    for (const auto& d : cached) if (d.bluetooth) assert(d.updated == WallTime{});
+    const RefreshRequest keyboard{false, {L"keyboard"}};
+    keyboardLevel = 4;
+    const auto suspect = run(keyboard);
+    assert(only(0) && refreshSummary(keyboard, suspect) == L"1 待确认");
+    for (const auto& d : suspect) if (d.key == L"keyboard") assert(!d.fresh && d.displayLevel() == 80);
+    run({});
+    assert(queries.empty());
+    keyboardLevel = 79;
+    const auto recovered = run(keyboard);
+    for (const auto& d : recovered) if (d.key == L"keyboard") assert(d.fresh && d.displayLevel() == 79);
+    const RefreshRequest all{true, {}};
+    const auto result = run(all);
+    assert(refreshSummary(all, result) == L"3 已更新 · 1 系统读数");
+    respond = false;
+    assert(refreshSummary(all, run(all)) == L"1 已更新 · 1 系统读数 · 2 未响应");
+    assert(refreshSummary(mouse, {}) == L"1 已断开");
+    stop = true;
+    run(all);
+    assert(queries.empty());
+}
+
+void testDeviceManagement() {
+    namespace fs = std::filesystem;
+    const auto tmp = fs::temp_directory_path() / (L"pbt-prefs-" + std::to_wstring(GetCurrentProcessId()));
+    assert(fs::create_directory(tmp));
+    Preferences prefs(tmp);
+    Device mouse, keyboard, remote;
+    mouse.key = L"private-path";
+    mouse.name = L"Private owner";
+    mouse.protocol = L"Logitech HID++";
+    mouse.vid = 0x046d;
+    mouse.pid = 0xc52b;
+    mouse.slot = 2;
+    keyboard.key = L"keys";
+    remote.key = L"bluetooth:12345678";
+    remote.bluetooth = true;
+    for (auto d : {&mouse, &keyboard, &remote}) {
+        d->profile = profileKey(d->key);
+        d->present = d->fresh = true;
+    }
+    mouse.reading.level = 18;
+    keyboard.reading.level = 12;
+    remote.reading.level = 40;
+    assert(prefs.setAlias(mouse.key, L"旧版名称") && prefs.setRing(keyboard.key, false));
+    auto settings = prefs.load();
+    assert(settings.pinned.empty() && settings.profiles.empty());
+    std::vector<Device> rows{mouse, keyboard, remote};
+    assert(trayDevice(rows, settings) == &rows[1]);
+    settings.pinned = mouse.profile;
+    assert(trayDevice(rows, settings) == &rows[0]);
+    rows[0].present = false;
+    assert(trayDevice(rows, settings) == &rows[1]);
+    rows[0].present = true;
+    rows[0].reading.wired = true;
+    assert(trayDevice(rows, settings) == &rows[1]);
+    rows[0].reading.wired = false;
+    assert(trayDevice(rows, settings) == &rows[0]);
+    settings.profiles[mouse.profile] = {15, 90, 0, true};
+    settings.profiles[keyboard.profile].notify = false;
+    assert(settings.intervalFor(mouse.profile) == 90 && settings.intervalFor(keyboard.profile) == 60);
+    bool alerted = false;
+    assert(!needsAlert(mouse, settings, alerted) && !needsAlert(keyboard, settings, alerted));
+    mouse.reading.level = 15;
+    assert(needsAlert(mouse, settings, alerted));
+    alerted = true;
+    assert(!needsAlert(mouse, settings, alerted));
+    mouse.reading.level = 21;
+    assert(!needsAlert(mouse, settings, alerted) && !alerted);
+    mouse.reading.level = 8;
+    mouse.readingUnconfirmed = true;
+    assert(!needsAlert(mouse, settings, alerted));
+    const auto report = diagnosticText(mouse, settings);
+    assert(report.find(mouse.name) == std::wstring::npos && report.find(mouse.key) == std::wstring::npos);
+    assert(report.find(L"046D:C52B") != std::wstring::npos && report.find(L"90 秒") != std::wstring::npos);
+    assert(diagnosticText(remote, settings).find(L"12345678") == std::wstring::npos);
+    reorderDevices(settings, rows, 2, 0);
+    sortDevices(rows, settings);
+    assert(rows[0].key == remote.key && rows[1].key == mouse.key);
+    reorderDevices(settings, {remote, keyboard}, 1, 0);
+    sortDevices(rows, settings);
+    assert(rows[0].key == keyboard.key && rows[1].key == mouse.key && rows[2].key == remote.key);
+    assert(prefs.save(settings));
+    const auto loaded = Preferences(tmp).load();
+    assert(loaded.profiles == settings.profiles && loaded.pinned == mouse.profile);
+    assert(loaded.intervalFor(mouse.profile) == 90 && loaded.thresholdFor(mouse.profile) == 15);
+    assert(loaded.intervalFor(remote.profile) == 60 && loaded.thresholdFor(remote.profile) == 20);
+    assert(!prefs.ring(keyboard.key) && prefs.alias(mouse.key) == L"旧版名称");
+    assert(prefs.save(Options{}));
+    assert(prefs.load().profiles.empty() && prefs.load().pinned.empty());
+    assert(prefs.alias(mouse.key) == L"旧版名称");
+    assert(fs::remove(tmp / L"settings.ini") && fs::remove(tmp));
+    std::cout << "Device preferences, tray fallback, reminders, sorting and diagnostics passed.\n";
+}
+
+void testUpdates() {
+    const auto release = [](std::string tag, std::string flags) {
+        return "{\"tag_name\":\"" + tag + "\"," + flags
+            + R"(,"assets":[{"name":"peripheral-battery-tray-native.exe","browser_download_url":"https://github.com/XiaoHang9527/peripheral-battery-tray/releases/download/)"
+            + tag + R"(/peripheral-battery-tray-native.exe","size":123,"digest":"sha256:)" + std::string(64, 'a') + "\"}]}";
+    };
+    const auto beta = release("native-v99.1.0", R"("draft":false,"prerelease":true)");
+    const auto draft = release("native-v99.2.0", R"("draft":true,"prerelease":false)");
+    const auto unknown = release("native-v99.3.0", R"("draft":false)");
+    const auto stable = release("native-v99.0.0", R"("draft":false,"prerelease":false)");
+    const auto excluded = "[" + beta + "," + draft + "," + unknown;
+    assert(selectStableUpdate(excluded + "]").downloadPath.empty());
+    assert(selectStableUpdate(excluded + "," + stable + "]").downloadPath.find(L"native-v99.0.0/") != std::wstring::npos);
+    assert(selectStableUpdate("not json").downloadPath.empty());
+}
+
 int main() {
+    testDeviceManagement();
+    testScanner();
+    testUpdates();
+    std::tm jan{};
+    jan.tm_year = 126;
+    jan.tm_mday = 1;
+    jan.tm_min = 10;
+    jan.tm_isdst = -1;
+    const auto now = std::chrono::system_clock::from_time_t(std::mktime(&jan));
+    assert(readingTime(now - 30s, now) == L"刚刚");
+    assert(readingTime(now - 8min, now) == L"8 分钟前");
+    assert(readingTime(now - 11min, now) == L"昨天 23:59");
+    assert(readingTime(now - 48h, now) == L"2025-12-30");
+    assert(logTime(now) == L"2026-01-01 00:10:00");
+    assert(readingTime({}, now) == L"时间未知");
     const auto start = Clock::time_point{20s};
+    InputActivity continuous;
+    PollSchedule active{start + 60s, start};
+    int polls = 0;
+    for (int i = 0; i <= 1200; ++i) {
+        const auto t = start + i * 100ms;
+        continuous.observe(t);
+        assert(!continuous.canPoll(t, 0ms, true));
+        if (i % 5 == 0 && active.ready(continuous, t) && continuous.canPoll(t, 0ms, false)) {
+            active = {t + 60s, t};
+            ++polls;
+        }
+    }
+    assert(polls == 2);
+    assert(!continuous.canPoll(start + 125s, 500ms, false));
+    continuous.observe(start + 180s);
+    assert(!continuous.canPoll(start + 180s, 0ms, false));
+    assert(continuous.canPoll(start + 180s + 400ms, 400ms, false));
+    assert(!continuous.canPoll(start + 180s + 400ms, 400ms, true));
+    assert(!continuous.canPoll(start + 180s + 400ms, 5s, false));
+    std::optional<int> pending;
+    assert(!acceptHidLevel(Reading{4}, Reading{90}, pending));
+    assert(acceptHidLevel(Reading{4}, Reading{90}, pending));
+    assert(acceptHidLevel(Reading{85, true}, Reading{20}, pending));
+    assert(!pending);
+    std::cout << "Offline scanner, sleep guards, refresh status, reading times and stable update checks passed.\n";
     ReceiverActivity receiver;
     ReceiverActivity::Counters counts{};
     counts[0] = 255;
-    receiver.observe(counts, start);
+    InputActivity input;
+    input.observe(start);
+    receiver.observe(counts, start, input);
     assert(!receiver.slots[0].recent(start));
     counts[0] = 0; // The receiver's byte counter can wrap.
-    receiver.observe(counts, start + 1s);
+    input.observe(start + 1s);
+    receiver.observe(counts, start + 1s, input);
     assert(receiver.slots[0].recent(start + 1s));
     assert(!receiver.slots[1].recent(start + 1s));
     PollSchedule schedule{start + 60s, start + 1s};
@@ -22,12 +273,17 @@ int main() {
     receiver.queriedDevice(1, start + 1s);
     ++counts[0]; // A reply to our own request must not restart the schedule.
     ++counts[1]; // Real activity on a different slot must still be seen.
-    receiver.observe(counts, start + 2s);
+    input.observe(start + 2s);
+    receiver.observe(counts, start + 2s, input);
     assert(receiver.slots[0].last == start + 1s);
     assert(receiver.slots[1].last == start + 2s);
-    receiver.observe(counts, start + 20s);
+    ++counts[2];
+    receiver.observe(counts, start + 3s, {});
+    assert(!receiver.slots[2].recent(start + 3s));
+    receiver.observe(counts, start + 20s, {});
     ++counts[0];
-    receiver.observe(counts, start + 21s);
+    input.observe(start + 21s);
+    receiver.observe(counts, start + 21s, input);
     assert(schedule.ready(receiver.slots[0], start + 21s));
     assert(!schedule.ready(receiver.slots[0], start + 26s));
     assert(!schedule.ready(receiver.slots[1], start + 60s));
@@ -63,6 +319,7 @@ int main() {
     assert(std::wstring_view(hidppDeviceKind(0xff)) == L"外设");
 
     assert(needsHidppConfirmation(4, 90));
+    assert(needsHidppConfirmation(18, 34));
     assert(needsHidppConfirmation(4, 20));
     assert(!needsHidppConfirmation(89, 90));
     assert(!needsHidppConfirmation(4, 5));

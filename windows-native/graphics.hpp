@@ -18,6 +18,9 @@ struct Badge {
     bool operator==(const Badge&) const = default;
 };
 
+enum class DeviceGlyph { mouse, keyboard, remote, headset, generic };
+void drawDeviceIcon(HDC dc, int x, int y, int size, const Badge& badge, DeviceGlyph glyph, COLORREF ink);
+void softBox(HDC dc, const RECT& bounds, int radius, COLORREF background);
 COLORREF batteryColor(const Badge& badge);
 // The notification area and the taskbar-ring settings preview are different
 // visual controls. Both icons include their complete label.

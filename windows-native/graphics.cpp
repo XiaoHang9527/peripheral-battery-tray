@@ -264,6 +264,82 @@ BOOL CALLBACK includeTrayChildren(HWND child, LPARAM value) {
 
 } // namespace
 
+void softBox(HDC dc, const RECT& bounds, int radius, COLORREF background) {
+    using namespace Gdiplus;
+    const int width = bounds.right - bounds.left;
+    const int height = bounds.bottom - bounds.top;
+    const int arc = std::min({radius * 2, width, height});
+    if (arc <= 0) return;
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    GraphicsPath path;
+    path.AddArc(bounds.left, bounds.top, arc, arc, 180, 90);
+    path.AddArc(bounds.right - arc, bounds.top, arc, arc, 270, 90);
+    path.AddArc(bounds.right - arc, bounds.bottom - arc, arc, arc, 0, 90);
+    path.AddArc(bounds.left, bounds.bottom - arc, arc, arc, 90, 90);
+    path.CloseFigure();
+    SolidBrush brush(color(background));
+    g.FillPath(&brush, &path);
+}
+
+void drawDeviceIcon(HDC dc, int x, int y, int size, const Badge& badge, DeviceGlyph glyph, COLORREF ink) {
+    using namespace Gdiplus;
+    if (size <= 0) return;
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    g.TranslateTransform(static_cast<REAL>(x), static_cast<REAL>(y));
+    g.ScaleTransform(size / 44.f, size / 44.f);
+    Pen track(color(badge.dark ? RGB(87,89,96) : RGB(227,230,237)), 3.2f);
+    g.DrawEllipse(&track, 3, 3, 38, 38);
+    if (badge.level > 0) {
+        Pen charge(color(badge.faded || badge.disconnected ? grey : ringColor(badge)), 3.2f);
+        charge.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.DrawArc(&charge, 3.f, 3.f, 38.f, 38.f, -90.f, 3.6f * badge.level);
+    }
+    Pen pen(color(ink), 1.85f);
+    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    const auto capsule = [&](int left, int top, int w, int h, int d) {
+        GraphicsPath p;
+        p.AddArc(left, top, d, d, 180, 90);
+        p.AddArc(left+w-d, top, d, d, 270, 90);
+        p.AddArc(left+w-d, top+h-d, d, d, 0, 90);
+        p.AddArc(left, top+h-d, d, d, 90, 90);
+        p.CloseFigure();
+        g.DrawPath(&pen, &p);
+    };
+    switch (glyph) {
+    case DeviceGlyph::mouse:
+        capsule(15, 12, 14, 20, 14);
+        g.DrawLine(&pen, 22, 16, 22, 20);
+        break;
+    case DeviceGlyph::keyboard:
+        capsule(11, 15, 22, 14, 5);
+        for (int row : {19, 22}) for (int col : {15, 19, 23, 27, 30})
+            g.DrawLine(&pen, float(col), float(row), col + 0.15f, float(row));
+        g.DrawLine(&pen, 18, 25, 26, 25);
+        break;
+    case DeviceGlyph::remote:
+        capsule(16, 11, 12, 22, 12);
+        g.DrawEllipse(&pen, 19, 14, 6, 6);
+        for (int col : {20, 24}) for (int row : {24, 27})
+            g.DrawLine(&pen, float(col), float(row), col + 0.15f, float(row));
+        break;
+    case DeviceGlyph::headset:
+        g.DrawArc(&pen, 12, 13, 20, 20, 180, 180);
+        capsule(12, 22, 5, 9, 4);
+        capsule(27, 22, 5, 9, 4);
+        break;
+    case DeviceGlyph::generic:
+        capsule(12, 16, 18, 12, 4);
+        g.DrawLine(&pen, 33, 20, 33, 24);
+        g.DrawLine(&pen, 16, 22, 24, 22);
+        break;
+    }
+}
+
 COLORREF batteryColor(const Badge& badge) {
     switch (const auto ink = ringColor(badge); ink) {
     case green: return badge.dark ? ink : RGB(19, 117, 65);

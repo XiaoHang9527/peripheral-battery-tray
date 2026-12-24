@@ -76,7 +76,21 @@ inline std::optional<Reading> hidppReading(Report frame, bool unified) {
 }
 
 inline bool needsHidppConfirmation(int level, std::optional<int> previous) {
-    return !previous || std::abs(level - *previous) >= 25 || (level <= 5 && *previous > 10);
+    return !previous || std::abs(level - *previous) >= 25 || *previous - level >= 15
+        || (level <= 5 && *previous > 10);
+}
+
+// Other HID protocols: wait for another normally scheduled sample, never poll just for confirmation.
+inline bool acceptHidLevel(const Reading& next, const Reading& previous, std::optional<int>& pending) {
+    if (next.level && previous.level && !next.wired && !previous.wired
+        && needsHidppConfirmation(*next.level, previous.level)
+        && !(*next.level > *previous.level && (next.charging || previous.charging))
+        && (!pending || std::abs(*pending - *next.level) > 5)) {
+        pending = next.level;
+        return false;
+    }
+    pending.reset();
+    return true;
 }
 
 inline std::optional<Reading> confirmHidppReading(int first, std::optional<Reading> second,

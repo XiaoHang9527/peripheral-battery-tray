@@ -158,7 +158,7 @@ void appendConnectedLowEnergyDevices(std::vector<BluetoothDevice>& result, const
         const bool named = SetupDiGetDevicePropertyW(devices, &node, &DEVPKEY_Device_FriendlyName, &nameType,
             reinterpret_cast<BYTE*>(name), sizeof(name), nullptr, 0) && nameType == DEVPROP_TYPE_STRING;
         name[std::size(name) - 1] = L'\0';
-        result.push_back({*address, named && name[0] ? name : L"蓝牙设备", *level, batteryReportTime(devices, node)});
+        result.push_back({*address, named && name[0] ? name : L"蓝牙设备", *level, batteryReportTime(devices, node), true});
     }
 }
 

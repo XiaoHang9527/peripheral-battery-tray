@@ -8,7 +8,7 @@
 
 namespace pbt {
 
-inline constexpr auto version = L"0.1.7";
+inline constexpr auto version = L"0.3.0";
 inline constexpr auto nativeExe = L"peripheral-battery-tray-native.exe";
 
 struct UpdateResult {
@@ -19,6 +19,7 @@ struct UpdateResult {
 };
 
 UpdateResult checkForUpdate(const std::atomic_bool* stop = nullptr);
+UpdateResult selectStableUpdate(const std::string& json);
 std::filesystem::path stageUpdate(const UpdateResult& release, std::wstring& error, const std::atomic_bool* stop = nullptr);
 bool startUpdate(const std::filesystem::path& stage, const std::string& digest);
 void discardUpdate(const std::filesystem::path& stage);

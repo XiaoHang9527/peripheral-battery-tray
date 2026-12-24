@@ -1,28 +1,40 @@
 # Peripheral Battery Tray · 外设电量
 
-在 Windows 托盘和任务栏查看无线鼠标、键盘、遥控器和部分蓝牙耳机的电量。无线接收器设备有活动时才自动读取电量；蓝牙设备显示 Windows 已上报的电量。悬停可查看上次读数。
+在 Windows 托盘和任务栏查看无线鼠标、键盘、遥控器和部分蓝牙耳机的电量。无线接收器设备有活动时才自动读取电量，蓝牙设备显示 Windows 已上报的电量。
 
 ## 下载
 
-**[下载 Windows x64 原生版](https://github.com/XiaoHang9527/peripheral-battery-tray/releases/latest/download/peripheral-battery-tray-native.exe)** · [查看发布记录](https://github.com/XiaoHang9527/peripheral-battery-tray/releases)
+**[下载 Windows x64 便携版](https://github.com/XiaoHang9527/peripheral-battery-tray/releases/latest/download/peripheral-battery-tray-native.exe)** · [GitHub 发行版](https://github.com/XiaoHang9527/peripheral-battery-tray/releases) · [Gitee 发行版](https://gitee.com/xiaohang_hw/peripheral-battery-tray/releases)
 
-支持 Windows 10 / 11 x64。下载后直接运行，在通知区域打开概览或设置。左键点击任务栏电量圆环可立即刷新，右键打开概览。
+支持 Windows 10 / 11 x64。下载 `peripheral-battery-tray-native.exe` 后直接运行，无需安装 Python。升级时可在「更多操作」中检查更新，或退出旧版后替换 EXE。程序内更新使用 GitHub Releases。
+
+**[v0.3.0 更新说明](CHANGELOG.md)** · [GitHub 源码](https://github.com/XiaoHang9527/peripheral-battery-tray) · [Gitee 源码](https://gitee.com/xiaohang_hw/peripheral-battery-tray)
 
 ## 界面截图
 
-截图来自原生版 0.1.2，设备和电量为示例数据。
+以下截图来自 Windows 版 v0.3.0，设备和电量为示例数据。
 
 ### 设备概览
 
-一眼查看各设备的电量、连接状态和读数时间。展开「更多操作」可以开关任务栏圆环和开机自启，也可以检查更新。
+概览显示设备类型、电量、读数时间和低电量提示。单击设备行即可查看详情。展开「更多操作」可以开关任务栏圆环和开机自启、检查更新或确认全部刷新。
 
-![浅色模式的设备概览，展示无线键鼠和蓝牙耳机的电量及快捷操作](windows-native/screenshots/overview.jpg)
+<img src="windows-native/screenshots/overview-030.png" alt="浅色概览，显示鼠标、键盘和遥控器的电量" width="340"> <img src="windows-native/screenshots/dark-030.png" alt="深色概览，低电量和上次电量有独立文字提示" width="340">
+
+### 任务栏圆环
+
+悬停查看上次读数和更新时间，左键仅刷新对应设备，右键打开概览。查看详情和修改设置不会主动查询设备。「全部刷新」需要确认，可能唤醒休眠中的外设。
+
+![鼠标电量悬停卡片](windows-native/screenshots/hover-030.png)
 
 ### 设置
 
 可选择跟随 Windows、浅色或深色主题，为单个设备开关任务栏圆环，并调整刷新间隔和低电量阈值。
 
-![深色模式的设置面板，展示外观、设备圆环、刷新间隔和低电量阈值](windows-native/screenshots/settings.jpg)
+在「设置 → 设备管理」中拖动左侧六点手柄即可排序。点击设备名称可固定托盘设备、单独开关通知、调整阈值和复制诊断信息。0.3.0 起设置自动保存。[查看多设备设置说明](windows-native/README.md#多设备管理)
+
+<img src="windows-native/screenshots/settings-030.png" alt="外观、设备顺序和全局刷新设置" width="340"> <img src="windows-native/screenshots/details-030.png" alt="鼠标的独立提醒和刷新设置" width="340">
+
+蓝牙设备的上报频率由系统和设备决定。[查看蓝牙遥控器设置示例](windows-native/screenshots/ble-030.png)
 
 ## 支持的设备
 

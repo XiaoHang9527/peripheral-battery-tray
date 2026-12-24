@@ -165,8 +165,12 @@ bool launch(const fs::path& path, std::wstring arguments, HANDLE parent, PROCESS
 UpdateResult checkForUpdate(const std::atomic_bool* stop) {
     const auto response = get(L"api.github.com", releaseList, 2 * 1024 * 1024, true, stop);
     if (response.code != 200) return {L"无法连接 GitHub，请稍后重试", {}, {}, 0};
+    return selectStableUpdate(response.bytes);
+}
+
+UpdateResult selectStableUpdate(const std::string& json) {
     picojson::value root;
-    if (!picojson::parse(root, response.bytes).empty() || !root.is<picojson::array>()) {
+    if (!picojson::parse(root, json).empty() || !root.is<picojson::array>()) {
         return {L"无法读取 GitHub 发布信息", {}, {}, 0};
     }
     constexpr std::string_view prefix = "native-v";
@@ -180,8 +184,10 @@ UpdateResult checkForUpdate(const std::atomic_bool* stop) {
         const auto number = semver(std::string_view(tag).substr(prefix.size()));
         if (!number || *number <= newest) continue;
         const auto& draft = release.get("draft");
+        const auto& prerelease = release.get("prerelease");
         const auto& assets = release.get("assets");
-        if (!draft.is<bool>() || draft.get<bool>() || !assets.is<picojson::array>()) continue;
+        if (!draft.is<bool>() || draft.get<bool>() || !prerelease.is<bool>() || prerelease.get<bool>()
+            || !assets.is<picojson::array>()) continue;
         const auto path = std::wstring(downloadPrefix) + fromUtf8(tag) + L"/" + nativeExe;
         const auto url = toUtf8(L"https://github.com" + path);
         for (const auto& asset : assets.get<picojson::array>()) {

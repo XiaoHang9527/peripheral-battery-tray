@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 
 namespace pbt {
 namespace fs = std::filesystem;
@@ -115,8 +116,8 @@ bool Preferences::write(const wchar_t* section, const wchar_t* key, const wchar_
     return !path_.empty() && WritePrivateProfileStringW(section, key, value, path_.c_str());
 }
 
-int Preferences::number(const wchar_t* key, int fallback, int low, int high) const {
-    const auto text = read(L"tray", key, L"");
+int Preferences::number(const wchar_t* key, int fallback, int low, int high, const wchar_t* section) const {
+    const auto text = read(section, key, L"");
     wchar_t* end = nullptr;
     const auto value = wcstol(text.c_str(), &end, 10);
     if (text.empty() || *end != L'\0' || value < low || value > high) return fallback;
@@ -124,9 +125,20 @@ int Preferences::number(const wchar_t* key, int fallback, int low, int high) con
 }
 
 Options Preferences::load() const {
-    return {static_cast<Theme>(number(L"theme", 0, 0, 2)), number(L"interval", Options{}.interval, 5, 300),
+    Options options{static_cast<Theme>(number(L"theme", 0, 0, 2)), number(L"interval", Options{}.interval, 5, 300),
             number(L"low", 20, 5, 50), number(L"retention", 2, 0, 120), number(L"rings", 1, 0, 1) != 0,
-            number(L"log_size_kb", 512, 64, 10240), number(L"log_copies", 1, 1, 9), number(L"log_days", 0, 0, 365)};
+            number(L"log_size_kb", 512, 64, 10240), number(L"log_copies", 1, 1, 9), number(L"log_days", 0, 0, 365), {}, {}};
+    if (path_.empty()) return options;
+    options.pinned = read(L"tray", L"pinned", L"");
+    std::vector<wchar_t> names(32768);
+    GetPrivateProfileSectionNamesW(names.data(), static_cast<DWORD>(names.size()), path_.c_str());
+    for (auto id = names.data(); *id; id += wcslen(id) + 1) {
+        if (!std::wstring_view(id).starts_with(L"device-")) continue;
+        const DevicePolicy policy{number(L"low", 0, 5, 50, id), number(L"interval", 0, 5, 300, id),
+                                  number(L"rank", 0, 1, 100000, id), number(L"notify", 1, 0, 1, id) != 0};
+        if (policy != DevicePolicy{}) options.profiles[id] = policy;
+    }
+    return options;
 }
 
 bool Preferences::save(const Options& options, const std::map<std::wstring, bool>& rings,
@@ -138,7 +150,25 @@ bool Preferences::save(const Options& options, const std::map<std::wstring, bool
     const auto number = [&](const wchar_t* key, int value) {
         return staged.write(L"tray", key, std::to_wstring(value).c_str());
     };
+    const auto saveProfiles = [&] {
+        auto previous = load().profiles;
+        for (const auto& [id, old] : previous) {
+            if (options.profiles.contains(id)) continue;
+            for (const auto key : {L"low", L"interval", L"rank", L"notify"})
+                if (!staged.write(id.c_str(), key, nullptr)) return false;
+        }
+        for (const auto& [id, policy] : options.profiles) {
+            if (previous.contains(id) && previous.at(id) == policy) continue;
+            const auto put = [&](const wchar_t* key, int value) {
+                return staged.write(id.c_str(), key, std::to_wstring(value).c_str());
+            };
+            if (!put(L"low", policy.low) || !put(L"interval", policy.interval)
+                || !put(L"rank", policy.rank) || !put(L"notify", policy.notify)) return false;
+        }
+        return true;
+    };
     const bool saved = number(L"theme", static_cast<int>(options.theme))
+        && staged.write(L"tray", L"pinned", options.pinned.c_str()) && saveProfiles()
         && number(L"interval", options.interval) && number(L"low", options.low)
         && number(L"retention", options.retention) && staged.setRings(options.rings)
         && number(L"log_size_kb", options.logSize) && number(L"log_copies", options.logCopies)
